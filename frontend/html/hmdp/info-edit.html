@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>编辑资料 · 黑马点评</title>
+  <link rel="stylesheet" href="./css/element.css">
+  <link rel="stylesheet" href="./css/main.css">
+  <link rel="stylesheet" href="./css/info.css">
+  <style>
+    [v-cloak] { display: none; }
+    .profile-edit { max-width: 560px; margin: 0 auto; padding: 16px; }
+    .avatar-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    .profile-avatar { width: 52px; height: 52px; border-radius: 50%; object-fit: cover; }
+    .avatar-picker .el-button + .el-button { margin-left: 0; }
+    .profile-edit .el-select, .profile-edit .el-date-editor { width: 100%; }
+    .profile-submit { width: 100%; background: #f63; border-color: #f63; color: #fff; }
+    .profile-password { display: block; margin-top: 16px; text-align: center; color: #f63; }
+  </style>
+</head>
+<body>
+<div id="app" v-cloak>
+  <div class="header">
+    <a class="header-back-btn" href="info.html" aria-label="返回个人主页"><i class="el-icon-arrow-left"></i></a>
+    <div class="header-title">编辑资料</div>
+  </div>
+  <main class="profile-edit" v-loading="loading">
+    <el-form v-if="ready" label-width="80px" size="small" :disabled="saving" @submit.native.prevent="saveProfile">
+      <el-form-item label="头像">
+        <div class="avatar-picker">
+          <img class="profile-avatar" :src="avatarPreview || form.icon || '/imgs/icons/default-icon.png'" alt="头像预览">
+          <input ref="avatarInput" type="file" accept=".jpg,.jpeg,.png" :disabled="saving"
+                 aria-label="上传头像" hidden @change="selectAvatar">
+          <el-button native-type="button" @click="$refs.avatarInput.click()">上传头像</el-button>
+          <el-button v-if="avatarFile" native-type="button" type="text" @click="clearAvatar">取消更换</el-button>
+        </div>
+      </el-form-item>
+      <el-form-item label="昵称">
+        <el-input v-model="form.nickName" maxlength="32" aria-label="昵称"></el-input>
+      </el-form-item>
+      <el-form-item label="个人介绍">
+        <el-input v-model="form.introduce" type="textarea" maxlength="128" show-word-limit aria-label="个人介绍"></el-input>
+      </el-form-item>
+      <el-form-item label="性别">
+        <el-select v-model="form.gender" placeholder="请选择" aria-label="性别">
+          <el-option label="男" :value="false"></el-option>
+          <el-option label="女" :value="true"></el-option>
+        </el-select>
+      </el-form-item>
+      <el-form-item label="城市">
+        <el-input v-model="form.city" maxlength="64" aria-label="城市"></el-input>
+      </el-form-item>
+      <el-form-item label="生日">
+        <el-date-picker v-model="form.birthday" type="date" value-format="yyyy-MM-dd"
+                        :clearable="false" placeholder="选择日期" aria-label="生日"></el-date-picker>
+      </el-form-item>
+      <el-button class="profile-submit" native-type="submit" :loading="saving">保存资料</el-button>
+      <a href="password.html" class="profile-password">设置登录密码</a>
+    </el-form>
+  </main>
+</div>
+<script src="./js/vue.js"></script>
+<script src="./js/axios.min.js"></script>
+<script src="./js/element.js"></script>
+<script src="./js/common.js"></script>
+<script>
+  const app = new Vue({
+    el: "#app",
+    data: {
+      loading: true,
+      saving: false,
+      ready: false,
+      original: {},
+      avatarFile: null,
+      avatarPreview: "",
+      uploadedAvatar: "",
+      form: {nickName: "", icon: "", introduce: "", gender: null, city: "", birthday: ""}
+    },
+    created() {
+      this.loadProfile();
+    },
+    beforeDestroy() {
+      if (this.avatarPreview) {
+        URL.revokeObjectURL(this.avatarPreview);
+      }
+    },
+    methods: {
+      selectAvatar(event) {
+        const file = event.target.files[0];
+        event.target.value = "";
+        if (!file || this.saving) {
+          return;
+        }
+        if (!/\.(jpe?g|png)$/i.test(file.name)) {
+          this.$message.error("只支持 JPG、JPEG、PNG 图片");
+          return;
+        }
+        if (!file.size) {
+          this.$message.error("请选择有效的图片");
+          return;
+        }
+        this.clearAvatar();
+        this.avatarFile = file;
+        this.avatarPreview = URL.createObjectURL(file);
+      },
+      clearAvatar() {
+        if (this.avatarPreview) {
+          URL.revokeObjectURL(this.avatarPreview);
+        }
+        this.avatarFile = null;
+        this.avatarPreview = "";
+        this.uploadedAvatar = "";
+      },
+      async loadProfile() {
+        try {
+          const {data: user} = await axios.get("/user/me");
+          const {data: info} = await axios.get("/user/info/" + user.id);
+          this.form = {
+            nickName: user.nickName || "",
+            icon: user.icon || "",
+            introduce: info?.introduce || "",
+            gender: info?.gender ?? null,
+            city: info?.city || "",
+            birthday: info?.birthday || ""
+          };
+          this.original = {...this.form};
+          this.ready = true;
+        } catch (err) {
+          this.$message.error(err);
+        } finally {
+          this.loading = false;
+        }
+      },
+      async saveProfile() {
+        if (this.saving || !this.ready) {
+          return;
+        }
+        const changes = {};
+        for (const key of Object.keys(this.form)) {
+          const value = this.form[key];
+          if (value !== this.original[key]) {
+            changes[key] = typeof value === "string" ? value.trim() : value;
+          }
+        }
+        if ("nickName" in changes && !changes.nickName) {
+          this.$message.error("昵称不能为空");
+          return;
+        }
+        if (!this.avatarFile && !Object.keys(changes).length) {
+          this.$message.info("资料没有修改");
+          return;
+        }
+        this.saving = true;
+        try {
+          if (this.avatarFile) {
+            if (!this.uploadedAvatar) {
+              const formData = new FormData();
+              formData.append("file", this.avatarFile);
+              const {data} = await axios.post("/upload/blog", formData);
+              this.uploadedAvatar = "/imgs" + data;
+            }
+            changes.icon = this.uploadedAvatar;
+          }
+          await axios.patch("/user/me", changes);
+          this.form = {...this.form, ...changes};
+          this.original = {...this.form};
+          this.clearAvatar();
+          sessionStorage.removeItem("userInfo");
+          this.$message.success("资料已保存");
+        } catch (err) {
+          this.$message.error(err);
+        } finally {
+          this.saving = false;
+        }
+      }
+    }
+  })
+</script>
+</body>
+</html>
