@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+
+<mapper namespace="com.aicreationcredits.mapper.CreditActivityMapper">
+
+    <select id="queryActivityIds" resultType="java.lang.Long">
+        SELECT id FROM tb_credit_activity
+    </select>
+
+    <select id="queryEnabledActivities"
+            resultType="com.aicreationcredits.vo.CreditActivityVO">
+        SELECT
+            CAST(a.id AS CHAR) AS activityId,
+            a.title,
+            a.type,
+            a.grant_points AS grantPoints,
+            DATE_FORMAT(s.begin_time, '%Y-%m-%dT%H:%i:%s.%fZ') AS beginTime,
+            DATE_FORMAT(s.end_time, '%Y-%m-%dT%H:%i:%s.%fZ') AS endTime
+        FROM tb_credit_activity a
+                 LEFT JOIN tb_credit_seckill_activity s
+                           ON s.activity_id = a.id AND a.type = 1
+        WHERE a.status = 1
+    </select>
+
+    <select id="queryLatestClaims" resultType="com.aicreationcredits.vo.CreditActivityVO">
+        SELECT CAST(activity_id AS CHAR) AS activityId, CAST(id AS CHAR) AS claimId, status AS claimStatus
+        FROM (
+            SELECT activity_id, id, status,
+                   ROW_NUMBER() OVER (PARTITION BY activity_id ORDER BY accept_time DESC, id DESC) AS row_num
+            FROM tb_credit_claim
+            WHERE user_id = #{userId} AND activity_id IN
+            <foreach collection="ids" item="id" open="(" separator="," close=")">
+                CAST(#{id} AS UNSIGNED)
+            </foreach>
+        ) AS claims
+        WHERE row_num = 1
+    </select>
+
+    <select id="querySeckillStocks" resultType="com.aicreationcredits.vo.CreditActivityVO">
+        SELECT CAST(activity_id AS CHAR) AS activityId, stock AS remainingStock
+        FROM tb_credit_seckill_activity
+        WHERE activity_id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">
+            CAST(#{id} AS UNSIGNED)
+        </foreach>
+    </select>
+
+</mapper>

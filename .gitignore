@@ -2,4 +2,6 @@
 ._*
 
 # Local database dump
-/backend/hmdp.sql
+/backend/ai_creation_credits.sql
+/generated-images/
+/application-dev.yaml

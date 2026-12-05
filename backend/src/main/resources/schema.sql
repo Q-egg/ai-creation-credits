@@ -56,6 +56,23 @@ PREPARE timeout_stmt FROM @timeout_ddl;
 EXECUTE timeout_stmt;
 DEALLOCATE PREPARE timeout_stmt;
 
+-- 记录重试来源，用于识别同一请求的网络重发。历史任务的来源保持 NULL。
+SET @image_retry_ddl = IF(
+    EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='tb_image_task')
+    AND NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='tb_image_task' AND column_name='retry_source_task_id'),
+    'ALTER TABLE tb_image_task ADD COLUMN retry_source_task_id BIGINT UNSIGNED NULL AFTER root_task_id', 'DO 0');
+PREPARE image_retry_stmt FROM @image_retry_ddl;
+EXECUTE image_retry_stmt;
+DEALLOCATE PREPARE image_retry_stmt;
+
+SET @image_execution_ddl = IF(
+    EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='tb_image_task')
+    AND NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='tb_image_task' AND column_name='next_dispatch_time'),
+    'ALTER TABLE tb_image_task ADD COLUMN provider_model_name VARCHAR(128) NULL, ADD COLUMN next_dispatch_time DATETIME(3) NULL, ADD KEY idx_image_task_dispatch (status, next_dispatch_time, create_time)', 'DO 0');
+PREPARE image_execution_stmt FROM @image_execution_ddl;
+EXECUTE image_execution_stmt;
+DEALLOCATE PREPARE image_execution_stmt;
+
 SET @timeout_ddl = IF(EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='tb_normal_order_outbox' AND column_name='accepted_at'), 'DO 0', 'ALTER TABLE tb_normal_order_outbox ADD COLUMN accepted_at BIGINT NULL, ADD COLUMN pay_expire_at BIGINT NULL');
 PREPARE timeout_stmt FROM @timeout_ddl;
 EXECUTE timeout_stmt;

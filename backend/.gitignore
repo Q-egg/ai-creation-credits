@@ -20,6 +20,8 @@ logs/
 # 本地开发配置（包含账号、密码）
 /src/main/resources/application-dev.yaml
 /src/main/resources/application-dev.yml
+/application-dev.yaml
+/generated-images/
 
 # 本地环境变量文件，允许提交示例
 .env
