@@ -6,10 +6,15 @@ import lombok.Data;
 @Data
 public class CreditsDTO {
 
-        String  title;
-        Integer grantPoints;
-        String  beginTime;
-        String  endTime;
-        Integer totalStock;
+    private String title;
+    private byte[] coverImage;
+    private Integer grantPoints;
+    private String beginTime;
+    private String endTime;
+    private Integer totalStock;
+    private String description;
+    private Boolean requiresSubmission;
+    private Boolean requiresReview;
+    private Boolean festival;
 
 }

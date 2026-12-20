@@ -1,0 +1,136 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.aicreationcredits.mapper.ChatMapper">
+    <sql id="visibleToMember">
+        m.id > c.cleared_through AND (
+            (m.sender_id = c.user_id AND m.recipient_id = c.peer_id AND m.sender_deleted = 0) OR
+            (m.recipient_id = c.user_id AND m.sender_id = c.peer_id AND m.recipient_deleted = 0)
+        )
+    </sql>
+    <select id="sharedWith" resultType="long">
+        SELECT sender_id FROM tb_chat_message WHERE post_id = #{post}
+        UNION SELECT recipient_id FROM tb_chat_message WHERE post_id = #{post}
+    </select>
+    <!-- 会话摘要与聊天卡片共用可见性条件，失去权限时保留消息，不返回作品信息。 -->
+    <sql id="sharedPost">
+        LEFT JOIN (
+            tb_post p JOIN tb_user u ON u.id = p.author_id
+            JOIN tb_post_image i ON i.post_id = p.id AND i.position = 0
+        ) ON p.id = m.post_id AND m.recalled = 0 AND p.visibility != 'SELF'
+          AND <include refid="com.aicreationcredits.mapper.PostMapper.accessible"/>
+    </sql>
+    <select id="conversations" resultType="com.aicreationcredits.vo.ChatVO$Conversation">
+        SELECT c.peer_id, peer.nick_name, peer.icon, peer.public_no, c.pinned, c.muted,
+               m.sent_at, m.kind AS last_kind, m.recalled, p.title AS last_post_title,
+               CASE WHEN m.recalled = 0 THEN LEFT(m.body, 60) END AS last_text,
+               (SELECT COUNT(*) FROM tb_chat_message x WHERE x.recipient_id = #{viewer} AND x.sender_id = c.peer_id
+                AND x.recipient_deleted = 0 AND x.recalled = 0 AND x.id > GREATEST(c.cleared_through, c.read_through)) AS unread
+        FROM tb_chat_member c JOIN tb_user peer ON peer.id = c.peer_id
+        LEFT JOIN tb_chat_message m ON m.id = (
+            SELECT MAX(m.id) FROM tb_chat_message m WHERE <include refid="visibleToMember"/>)
+        <include refid="sharedPost"/>
+        WHERE c.user_id = #{viewer} AND c.hidden = 0
+        ORDER BY c.pinned DESC, c.last_id DESC
+    </select>
+
+    <!-- 经双方发送才解除陌生人限制。撤回或单侧删除均不改变这一事实。 -->
+    <select id="waiting" resultType="boolean">
+        SELECT EXISTS (SELECT 1 FROM tb_chat_message WHERE sender_id = #{viewer} AND recipient_id = #{peer})
+           AND NOT EXISTS (SELECT 1 FROM tb_chat_message WHERE sender_id = #{peer} AND recipient_id = #{viewer})
+    </select>
+    <insert id="send" useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO tb_chat_message(sender_id, recipient_id, kind, body, post_id, picture)
+        VALUES(#{senderId}, #{recipientId}, #{kind}, #{text}, #{postId}, #{picture})
+    </insert>
+    <insert id="delivered">
+        INSERT INTO tb_chat_member(user_id, peer_id, last_id)
+        VALUES (#{viewer}, #{peer}, #{id}), (#{peer}, #{viewer}, #{id})
+        ON DUPLICATE KEY UPDATE last_id = #{id}, hidden = 0
+    </insert>
+    <sql id="message">
+        SELECT CAST(m.id AS CHAR) AS id, m.sender_id, m.recipient_id, m.kind, m.recalled, m.sent_at,
+               CASE WHEN m.recalled = 0 OR (m.sender_id = #{viewer} AND m.kind = 'TEXT') THEN m.body END AS text,
+               CAST(p.id AS CHAR) AS post_id, p.title AS post_title, CAST(i.id AS CHAR) AS cover_id,
+               u.nick_name AS post_author_name, u.icon AS post_author_icon,
+               CASE WHEN p.id IS NOT NULL THEN
+                   (SELECT COUNT(*) FROM tb_post_image WHERE post_id = p.id)
+               END AS post_image_count
+        FROM tb_chat_member c JOIN tb_chat_message m ON <include refid="visibleToMember"/>
+        <include refid="sharedPost"/>
+        WHERE c.user_id = #{viewer}
+    </sql>
+    <select id="messages" resultType="com.aicreationcredits.vo.ChatVO$Message">
+        <include refid="message"/> AND c.peer_id = #{peer}
+        <if test="before != null">AND m.id &lt; #{before}</if>
+        ORDER BY m.id DESC LIMIT #{size}
+    </select>
+    <select id="message" resultType="com.aicreationcredits.vo.ChatVO$Message">
+        <include refid="message"/> AND m.id = #{id}
+    </select>
+    <select id="picture" resultType="com.aicreationcredits.vo.ChatVO$Message">
+        SELECT m.picture FROM tb_chat_member c JOIN tb_chat_message m ON <include refid="visibleToMember"/>
+        WHERE c.user_id = #{viewer} AND m.id = #{id} AND m.recalled = 0
+    </select>
+
+    <update id="settings">
+        UPDATE tb_chat_member
+        <choose>
+            <when test="action == 'PIN'">SET pinned = #{active}</when>
+            <when test="action == 'MUTE'">SET muted = #{active}</when>
+            <when test="action == 'HIDE'">SET hidden = 1, read_through = last_id</when>
+            <when test="action == 'CLEAR'">SET cleared_through = last_id, read_through = last_id</when>
+            <when test="action == 'HIDE_CLEAR'">SET cleared_through = last_id, read_through = last_id, hidden = 1</when>
+        </choose>
+        WHERE user_id = #{viewer} AND peer_id = #{peer}
+    </update>
+    <update id="read">
+        UPDATE tb_chat_member SET read_through = LEAST(last_id, #{id})
+        WHERE user_id = #{viewer} AND peer_id = #{peer} AND read_through &lt; #{id}
+    </update>
+    <update id="recall">
+        UPDATE tb_chat_message SET recalled = 1, picture = NULL, post_id = NULL,
+            body = CASE WHEN kind = 'TEXT' THEN body END
+        WHERE id = #{id} AND sender_id = #{viewer} AND recalled = 0 AND sender_deleted = 0
+          AND sent_at >= TIMESTAMPADD(MINUTE, -2, UTC_TIMESTAMP(3))
+    </update>
+    <update id="hideMessage">
+        UPDATE tb_chat_message
+        SET sender_deleted = IF(sender_id = #{viewer}, 1, sender_deleted),
+            recipient_deleted = IF(recipient_id = #{viewer}, 1, recipient_deleted)
+        WHERE id = #{id} AND (sender_id = #{viewer} OR recipient_id = #{viewer})
+    </update>
+
+    <sql id="newFollowers">
+        FROM tb_follow f JOIN tb_user u ON u.id = f.user_id WHERE f.author_id = #{viewer}
+        AND <include refid="com.aicreationcredits.mapper.SocialMapper.unblocked"/>
+    </sql>
+    <sql id="postEvents">
+        FROM tb_post p JOIN tb_post_reaction r ON r.post_id = p.id JOIN tb_user u ON u.id = r.user_id
+        WHERE p.author_id = #{viewer} AND p.deleted = 0 AND r.user_id != #{viewer}
+          AND r.kind IN ('SAVE', 'LIKE') AND <include refid="com.aicreationcredits.mapper.SocialMapper.unblocked"/>
+    </sql>
+    <select id="unreadFollows" resultType="int">
+        SELECT COUNT(*) <include refid="newFollowers"/> AND f.notified = 0
+    </select>
+    <select id="unreadReactions" resultType="int">
+        SELECT COUNT(*) <include refid="postEvents"/> AND r.notified = 0
+    </select>
+    <select id="follows" resultType="com.aicreationcredits.vo.ChatVO$Notice">
+        SELECT u.id AS user_id, u.nick_name, u.icon, 'FOLLOW' AS kind, f.created_at, f.notified,
+               EXISTS(SELECT 1 FROM tb_follow WHERE user_id = #{viewer} AND author_id = u.id) AS following
+        <include refid="newFollowers"/> ORDER BY f.created_at DESC, f.user_id DESC LIMIT #{offset}, 30
+    </select>
+    <select id="reactions" resultType="com.aicreationcredits.vo.ChatVO$Notice">
+        SELECT u.id AS user_id, u.nick_name, u.icon, r.kind, r.created_at, r.notified,
+               CAST(p.id AS CHAR) AS post_id, p.title,
+               (SELECT CAST(id AS CHAR) FROM tb_post_image WHERE post_id = p.id AND position = 0) AS cover_id
+        <include refid="postEvents"/> ORDER BY r.created_at DESC, r.post_id DESC, r.user_id, r.kind LIMIT #{offset}, 30
+    </select>
+    <update id="readFollows">
+        UPDATE tb_follow SET notified = 1 WHERE author_id = #{viewer} AND notified = 0
+    </update>
+    <update id="readReactions">
+        UPDATE tb_post_reaction r JOIN tb_post p ON p.id = r.post_id SET r.notified = 1
+        WHERE p.author_id = #{viewer} AND r.notified = 0 AND r.kind IN ('LIKE','SAVE')
+    </update>
+</mapper>

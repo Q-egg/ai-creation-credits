@@ -5,6 +5,7 @@ import com.aicreationcredits.entity.CreditSeckillActivity;
 import com.aicreationcredits.mq.CreditClaimMessage;
 import com.aicreationcredits.vo.CreditBalanceVO;
 import com.aicreationcredits.vo.CreditLedgerVO;
+import com.aicreationcredits.dto.CreditLedgerQueryDTO;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.IService;
 
@@ -18,7 +19,9 @@ public interface ICreditsClaimService extends IService<CreditClaim> {
 
     boolean grantClaim(CreditClaimMessage message);
 
+    void grantPoints(long userId, long bizId, int points, int type);
+
     CreditBalanceVO queryBalance(long userId);
 
-    Page<CreditLedgerVO> queryLedger(long userId, int current, int size);
+    Page<CreditLedgerVO> queryLedger(long userId, CreditLedgerQueryDTO query);
 }

@@ -1,0 +1,418 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self' blob: data:; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>我的资产</title>
+    <link rel="icon" type="image/svg+xml" href="logo.svg" />
+    <link rel="stylesheet" href="styles/studio.css" />
+    <link rel="stylesheet" href="styles/assets.css" />
+
+    <script src="scripts/entry.js"></script>
+    <script type="module" src="scripts/studio.js"></script>
+  </head>
+  <body>
+    <header>
+      <button type="button" id="goAssets">
+        <svg
+          width="16"
+          height="16"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M15 5l-7 7 7 7" /></svg
+        >我的资产
+      </button>
+      <div class="vaultLookup">
+        <input
+          type="search"
+          autocomplete="off"
+          id="lookup"
+          placeholder="搜索作品、提示词或项目"
+          aria-label="搜索作品、提示词或项目"
+        /><button type="button" id="clearLookup" aria-label="清空搜索" title="清空搜索">
+          <svg
+            width="17"
+            height="17"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M5.6 5.6 18.4 18.4M18.4 5.6 5.6 18.4" />
+          </svg></button
+        ><button type="button" id="doSearch" aria-label="搜索作品" title="搜索作品">
+          <svg
+            width="19"
+            height="19"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <circle cx="10.6" cy="10.6" r="7.2" />
+            <path d="m16 16 4.7 4.7" />
+          </svg>
+        </button>
+      </div>
+      <h1>图像创作</h1>
+      <span class="rule"></span>
+      <button id="project" aria-haspopup="true">
+        <svg
+          width="20"
+          height="20"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.8"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path
+            d="M2.8 8c0-2.42 1.14-3.68 3.53-3.68h2.73c1.08 0 1.62.27 2.39 1.06l1.23 1.35c.34.38.87.54 1.35.54h3.6c2.48 0 3.57 1.27 3.57 3.66v5.06c0 2.52-1.23 3.76-3.73 3.76H6.53c-2.5 0-3.73-1.24-3.73-3.76Z"
+          /></svg
+        ><span>日常随拍</span
+        ><svg
+          width="15"
+          height="15"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="m6.5 9.3 5.5 5.5 5.5-5.5" />
+        </svg>
+      </button>
+      <div class="credit vA">
+        <span class="balance"><strong></strong><span>点</span></span
+        ><span class="topup">充值</span>
+      </div>
+    </header>
+    <section id="vault" aria-label="我的资产" tabindex="-1">
+      <div id="identity">
+        <img alt="" style="" src="/imgs/redesign/snow-lake.webp" />
+        <div class="who">
+          <div class="nick">
+            <h2></h2>
+            <button type="button" id="profileEdit">编辑资料</button>
+          </div>
+          <p id="bio"></p>
+          <div class="stats">
+            <button data-area="all"><b id="cntAll"></b>作品</button
+            ><button data-area="saved"><b id="cntFav"></b>收藏</button
+            ><button data-area="projects"><b id="cntDirs"></b>项目</button>
+          </div>
+        </div>
+      </div>
+      <div id="libraryNav">
+        <div class="controlLine">
+          <div class="pickedProject" hidden>
+            <button type="button" id="toProjects">
+              <svg
+                width="17"
+                height="17"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M15 5l-7 7 7 7" /></svg
+              >项目</button
+            ><i>/</i><strong></strong>
+          </div>
+          <div class="sections" role="group" aria-label="资产分类">
+            <button data-area="all">全部作品</button><button id="taskHistory">生成记录</button
+            ><button data-area="projects">项目</button><button data-area="bin">回收站</button>
+          </div>
+          <div class="viewTools">
+            <button type="button" id="narrow" aria-label="筛选">
+              <svg
+                width="19"
+                height="19"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M2.8 7h4m5 0h9.4M2.8 17h9.4m5 0h4" />
+                <circle cx="9.3" cy="7" r="2.5" />
+                <circle cx="14.7" cy="17" r="2.5" /></svg
+              ><span>筛选</span>
+            </button>
+            <button type="button" id="pickMany" aria-label="批量管理">
+              <svg
+                width="19"
+                height="19"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <rect x="3.1" y="3.1" width="17.8" height="17.8" rx="5" />
+                <path d="m7.6 12.2 3.1 3 5.8-6.1" /></svg
+              ><span>批量管理</span>
+            </button>
+            <button type="button" id="newFolder" hidden>
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M12 4.6v14.8M4.6 12h14.8" /></svg
+              >新建项目
+            </button>
+          </div>
+        </div>
+        <div id="artFilters" aria-label="筛选作品">
+          <div class="facet" id="catLine">
+            <span class="facetName">作品分类</span>
+            <div class="facetItems" id="filterTypes" role="group" aria-label="作品分类"></div>
+          </div>
+          <div class="facet" id="timeLine">
+            <span class="facetName">创建时间</span>
+            <div class="facetItems" id="filterTime" role="group" aria-label="创建时间">
+              <button data-duration="all">不限</button><button data-duration="1">今天</button
+              ><button data-duration="7">近 7 天</button><button data-duration="30">近 30 天</button
+              ><button id="chooseDate" aria-haspopup="dialog" aria-expanded="false">
+                <span>自定义</span
+                ><svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <rect x="3.4" y="5.4" width="17.2" height="15.6" rx="3.1" />
+                  <path d="M7.8 3v4.6M16.2 3v4.6M3.4 10.7h17.2" />
+                </svg>
+              </button>
+            </div>
+          </div>
+          <div class="wallTools">
+            <button id="chronology" aria-haspopup="true">
+              <span>最新创建</span
+              ><svg
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linejoin="round"
+                stroke-linecap="round"
+              >
+                <path d="m6.5 9.3 5.5 5.5 5.5-5.5" />
+              </svg>
+            </button>
+            <div id="layoutChoices" role="group" aria-label="显示方式">
+              <button aria-label="瀑布流" title="瀑布流" data-style="water">
+                <svg viewBox="0 0 20 20" width="18" height="18" fill="currentColor">
+                  <rect x="1.5" y="1.4" width="7.3" height="9.6" rx="1.55" />
+                  <rect x="11.1" y="1.4" width="7.3" height="5.4" rx="1.55" />
+                  <rect x="1.5" y="13.2" width="7.3" height="5.4" rx="1.55" />
+                  <rect x="11.1" y="9" width="7.3" height="9.6" rx="1.55" />
+                </svg></button
+              ><button aria-label="列表" title="列表" data-style="rows">
+                <svg
+                  viewBox="0 0 20 20"
+                  width="18"
+                  height="18"
+                  stroke-width="1.8"
+                  fill="currentColor"
+                  stroke="currentColor"
+                  stroke-linecap="round"
+                >
+                  <path d="M7 3.8h10.5M7 10h10.5M7 16.2h10.5" />
+                  <g stroke="none">
+                    <circle cx="2.9" cy="3.8" r="1.3" />
+                    <circle cx="2.9" cy="10" r="1.3" />
+                    <circle cx="2.9" cy="16.2" r="1.3" />
+                  </g>
+                </svg>
+              </button>
+            </div>
+          </div>
+          <div class="filterFoot">
+            <span id="matched" aria-live="polite"></span
+            ><button id="resetFilters">
+              <svg
+                width="16"
+                height="16"
+                fill="none"
+                viewBox="0 0 24 24"
+                stroke-width="1.8"
+                stroke="currentColor"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M3.6 10.4a8.5 8.5 0 1 1 1.1 6.2M3.2 4.8v6h6" /></svg
+              >重置
+            </button>
+          </div>
+        </div>
+        <div class="filterSummary" hidden>
+          <span></span><button type="button" id="resetAll">清除筛选</button>
+        </div>
+      </div>
+      <div id="lostProjects" hidden></div>
+      <div id="wall"></div>
+      <div id="zero" hidden>
+        <b></b>
+        <p></p>
+        <button></button>
+      </div>
+      <div id="bulk" hidden>
+        <label><input id="selectAll" type="checkbox" />全选</label><span id="chosen" aria-live="polite"></span
+        ><i></i>
+        <button data-do="publish"><span>发布</span></button>
+        <button data-do="like">
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path
+              d="M12 20.33C9.6 18.77 2.64 14.45 2.64 8.93a5.26 5.26 0 0 1 9.36-3.2 5.26 5.26 0 0 1 9.36 3.2c0 5.52-6.94 9.84-9.36 11.4Z"
+            /></svg
+          ><span>收藏</span></button
+        ><button data-do="folder">
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path
+              d="M2.8 8c0-2.42 1.14-3.68 3.53-3.68h2.73c1.08 0 1.62.27 2.39 1.06l1.23 1.35c.34.38.87.54 1.35.54h3.6c2.48 0 3.57 1.27 3.57 3.66v5.06c0 2.52-1.23 3.76-3.73 3.76H6.53c-2.5 0-3.73-1.24-3.73-3.76Z"
+            /></svg
+          ><span>加入项目</span></button
+        ><button data-do="tag">
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <rect x="3" y="3" width="7" height="7" rx="1.5" />
+            <rect x="14" y="3" width="7" height="7" rx="1.5" />
+            <rect x="3" y="14" width="7" height="7" rx="1.5" />
+            <rect x="14" y="14" width="7" height="7" rx="1.5" /></svg
+          ><span>分类</span></button
+        ><button data-do="detach">
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M5.6 5.6 18.4 18.4M18.4 5.6 5.6 18.4" /></svg
+          ><span>移出项目</span></button
+        ><button data-do="save">
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path
+              d="M12 3v12m-5-5 5 5 5-5M3.5 15.8v2.5a2.1 2.1 0 0 0 2.1 2.1h12.8a2.1 2.1 0 0 0 2.1-2.1v-2.5"
+            /></svg
+          ><span>下载</span></button
+        ><button data-do="trash">
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path
+              d="M2.8 6.4h18.4M9 6.4V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2.4m-10 .3.92 12.5c.08 1.1.8 1.8 1.9 1.8h8.36c1.1 0 1.82-.7 1.9-1.8L19 6.7M10 10.1v7M14 10.1v7"
+            /></svg
+          ><span>删除</span></button
+        ><button data-do="undo">
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M4.2 9.4a8.5 8.5 0 1 1 .4 6.4M3.3 4.9v5.3h5.3" />
+            <path d="M12.6 7.7V12l3.3 2" /></svg
+          ><span>恢复</span></button
+        ><button data-do="purge">
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path
+              d="M2.8 6.4h18.4M9 6.4V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2.4m-10 .3.92 12.5c.08 1.1.8 1.8 1.9 1.8h8.36c1.1 0 1.82-.7 1.9-1.8L19 6.7M10 10.1v7M14 10.1v7"
+            /></svg
+          ><span>彻底删除</span>
+        </button>
+      </div>
+    </section>
+  </body>
+</html>

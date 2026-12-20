@@ -5,3 +5,6 @@
 /backend/ai_creation_credits.sql
 /generated-images/
 /application-dev.yaml
+
+# Browser test dependencies
+/node_modules/

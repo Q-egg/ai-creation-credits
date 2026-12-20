@@ -1,0 +1,40 @@
+dev:
+  console-password-hash: IB7DVzTEsA5Gh8PznG6iAMnuC9W43f79m1bXiWTaSpm7O+KywF7pBPxQjKZuBf2I
+  experience-enabled: true
+  sms:
+    mode: local
+  datasource:
+    driver-class-name: com.mysql.jdbc.Driver
+    url: 'jdbc:mysql://127.0.0.1:23316/zx_v2?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true'
+    username: root
+    password: zx_v2_test_only
+  redis:
+    port: 26389
+  rabbitmq:
+    port: 25679
+    username: zx_v2
+    password: zx_v2_test_only
+    virtual-host: zx_v2
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      mandatory: true
+  prompt-rewrite:
+    enabled: false
+  image-generation:
+    base-url: http://127.0.0.1:1
+    api-key: test
+    poll-interval-seconds: 1
+    timeout-seconds: 60
+    oss:
+      endpoint: http://127.0.0.1:2
+      region: test
+      bucket: zx-test
+      access-key-id: test
+      access-key-secret: test
+server:
+  port: 18081
+
+spring:
+  profiles:
+    active: local

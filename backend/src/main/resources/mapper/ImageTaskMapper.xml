@@ -1,0 +1,183 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+
+<mapper namespace="com.aicreationcredits.mapper.ImageTaskMapper">
+
+    <select id="lockAvailablePoints" resultType="java.lang.Long">
+        SELECT available_points FROM tb_credit_account WHERE user_id = #{userId} FOR UPDATE
+    </select>
+
+    <select id="hasPendingTask" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1 FROM tb_image_task
+            WHERE user_id = #{userId} AND status IN (0, 1, 5)
+        )
+    </select>
+
+    <update id="freezePoints">
+        UPDATE tb_credit_account
+        SET available_points = available_points - #{points}, frozen_points = frozen_points + #{points}
+        WHERE user_id = #{userId} AND available_points &gt;= #{points}
+    </update>
+
+    <insert id="insertFreezeLedger">
+        INSERT INTO tb_credit_ledger (user_id, biz_id, type, available_delta, frozen_delta, available_after, frozen_after)
+        SELECT user_id, #{taskId}, #{type}, -#{points}, #{points}, available_points, frozen_points
+        FROM tb_credit_account
+        WHERE user_id = #{userId}
+    </insert>
+
+    <sql id="dispatchable">
+        (status = 0 OR (status = 1 AND provider_task_id IS NOT NULL))
+        AND create_time &gt; TIMESTAMPADD(SECOND, -#{timeout}, CURRENT_TIMESTAMP(3))
+        AND (next_dispatch_time IS NULL OR next_dispatch_time &lt;= CURRENT_TIMESTAMP(3))
+    </sql>
+
+    <select id="findDispatchableTasks" resultType="java.lang.Long">
+        SELECT id FROM tb_image_task WHERE <include refid="dispatchable"/>
+        ORDER BY COALESCE(next_dispatch_time, create_time), id LIMIT 50
+    </select>
+
+    <update id="reserveDispatch">
+        UPDATE tb_image_task
+        SET next_dispatch_time = TIMESTAMPADD(SECOND, #{interval}, CURRENT_TIMESTAMP(3))
+        WHERE id = #{id} AND <include refid="dispatchable"/>
+    </update>
+
+    <select id="findExpiredTasks" resultType="com.aicreationcredits.entity.ImageTask">
+        SELECT id, user_id, cost_points, image_count, reference_points FROM tb_image_task
+        WHERE (status IN (0, 1)
+               AND create_time &lt;= TIMESTAMPADD(SECOND, -#{timeout}, CURRENT_TIMESTAMP(3)))
+           OR (status = 5 AND next_dispatch_time &lt;= CURRENT_TIMESTAMP(3))
+        ORDER BY create_time, id LIMIT 50
+    </select>
+
+    <update id="startTask">
+        UPDATE tb_image_task SET status = 1
+        WHERE id = #{id} AND status = 0
+          AND create_time &gt; TIMESTAMPADD(SECOND, -#{timeout}, CURRENT_TIMESTAMP(3))
+    </update>
+
+    <!-- 抢占成功即获得成功结算权；next_dispatch_time 在 status=5 时表示租约截止时间。 -->
+    <update id="claimSettlement">
+        UPDATE tb_image_task
+        SET status = 5,
+            next_dispatch_time = TIMESTAMPADD(SECOND, #{lease}, CURRENT_TIMESTAMP(3))
+        WHERE id = #{id} AND status = 1
+          AND create_time &gt; TIMESTAMPADD(SECOND, -#{timeout}, CURRENT_TIMESTAMP(3))
+    </update>
+
+    <update id="releaseSettlementClaim">
+        UPDATE tb_image_task
+        SET status = 1, next_dispatch_time = NULL
+        WHERE id = #{id} AND status = 5
+    </update>
+
+    <update id="saveProviderTask">
+        UPDATE tb_image_task
+        SET provider_task_id = #{providerTaskId},
+            next_dispatch_time = TIMESTAMPADD(SECOND, #{interval}, CURRENT_TIMESTAMP(3))
+        WHERE id = #{id} AND status = 1 AND provider_task_id IS NULL
+    </update>
+
+    <update id="finishTask">
+        UPDATE tb_image_task
+        SET status = #{status}, result_ref = #{resultRef,jdbcType=VARCHAR},
+            failure_reason = #{failureReason,jdbcType=VARCHAR},
+            finish_time = CURRENT_TIMESTAMP(3), next_dispatch_time = NULL
+        WHERE id = #{id}
+        <choose>
+            <when test="status == 7">
+                AND status = 0
+            </when>
+            <when test="status == 4">
+                AND ((status IN (0, 1)
+                      AND create_time &lt;= TIMESTAMPADD(SECOND, -#{timeout}, CURRENT_TIMESTAMP(3)))
+                     OR (status = 5 AND next_dispatch_time &lt;= CURRENT_TIMESTAMP(3)))
+            </when>
+            <when test="status == 2 or status == 6">
+                AND status = 5
+            </when>
+            <otherwise>
+                AND status = 1
+                AND create_time &gt; TIMESTAMPADD(SECOND, -#{timeout}, CURRENT_TIMESTAMP(3))
+            </otherwise>
+        </choose>
+    </update>
+
+    <update id="settlePoints">
+        UPDATE tb_credit_account
+        SET frozen_points = frozen_points - #{points}, available_points = available_points + #{availableDelta}
+        WHERE user_id = #{userId} AND frozen_points &gt;= #{points}
+    </update>
+
+    <insert id="insertSettlementLedger">
+        INSERT INTO tb_credit_ledger (user_id, biz_id, type, available_delta, frozen_delta, available_after, frozen_after)
+        SELECT user_id, #{taskId}, #{type}, #{availableDelta}, -#{points}, available_points, frozen_points
+        FROM tb_credit_account
+        WHERE user_id = #{userId}
+    </insert>
+
+    <select id="hasOtherSuccess" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM tb_image_task
+          WHERE user_id = #{userId} AND status IN (2, 6) AND id != #{taskId})
+    </select>
+
+    <select id="lockActiveProject" resultType="java.lang.Long">
+        SELECT id FROM tb_project
+        WHERE user_id = #{userId} AND id = #{projectId} AND trashed = 0 FOR UPDATE
+    </select>
+
+    <sql id="historyProject">
+        JOIN tb_project p ON p.id = t.project_id AND p.user_id = t.user_id AND p.trashed = 0
+        WHERE t.user_id = #{userId} AND t.imported = 0
+        <if test="projectId != null">AND t.project_id = #{projectId}</if>
+    </sql>
+
+    <!-- 首次任务可能已被旧版替换，仍按消息首次时间分页。 -->
+    <select id="queryMessages" resultType="java.lang.Long">
+        SELECT t.id FROM tb_image_task t <include refid="historyProject"/>
+          AND t.root_task_id IS NULL
+          AND (t.deleted = 0 OR EXISTS (
+              SELECT 1 FROM tb_image_task a
+              WHERE a.root_task_id = t.id AND a.user_id = t.user_id AND a.deleted = 0
+          ))
+        <choose>
+            <when test="sort == 'asc'">ORDER BY t.create_time ASC, t.id ASC</when>
+            <otherwise>ORDER BY t.create_time DESC, t.id DESC</otherwise>
+        </choose>
+    </select>
+
+    <!-- 每张实际产出只归入原项目，含补图和单独回收的成品。 -->
+    <select id="countHistoryImages" resultType="long">
+        SELECT COUNT(*) FROM tb_image_file f
+        JOIN tb_image_task t ON t.id = f.task_id AND t.user_id = f.user_id
+        <include refid="historyProject"/>
+          AND t.status IN (2, 6) AND t.deleted = 0 AND f.purged = 0
+    </select>
+
+    <select id="queryAttempts" resultType="com.aicreationcredits.entity.ImageTask">
+        SELECT t.*, COALESCE(-l.frozen_delta, 0) AS deducted_points
+        FROM tb_image_task t
+        LEFT JOIN tb_credit_ledger l ON l.user_id = t.user_id AND l.biz_id = t.id AND l.type = 3
+        WHERE t.user_id = #{userId}
+        <choose>
+            <when test="taskId != null">AND t.id = #{taskId} AND t.deleted = 0</when>
+            <otherwise>
+                AND (t.id IN
+                <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+                OR (t.deleted = 0 AND t.root_task_id IN
+                <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>))
+            </otherwise>
+        </choose>
+        ORDER BY t.create_time, t.id
+    </select>
+
+    <select id="queryReferences" resultType="com.aicreationcredits.entity.ImageTaskReference">
+        SELECT task_id, file_id FROM tb_image_task_reference
+        WHERE task_id IN
+        <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+        ORDER BY task_id, reference_no
+    </select>
+</mapper>

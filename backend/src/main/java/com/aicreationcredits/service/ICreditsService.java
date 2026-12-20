@@ -1,24 +1,46 @@
 package com.aicreationcredits.service;
 
+import com.aicreationcredits.common.Result;
+import com.aicreationcredits.dto.ActivitySubmissionDTO;
 import com.aicreationcredits.dto.CreditsDTO;
-import com.aicreationcredits.dto.Result;
 import com.aicreationcredits.entity.CreditActivity;
+import com.aicreationcredits.vo.CreditActivityVO;
+import com.aicreationcredits.vo.CreditBalanceVO;
+import com.aicreationcredits.vo.CreditClaimVO;
+import com.aicreationcredits.vo.CreditLedgerVO;
+import com.aicreationcredits.dto.CreditLedgerQueryDTO;
 import com.baomidou.mybatisplus.extension.service.IService;
+import java.util.List;
+import java.util.Map;
 
 public interface ICreditsService extends IService<CreditActivity> {
 
 
-    Result queryCreditsActivities();
+    Result<List<CreditActivityVO>> publicActivities();
 
-    Result claimCredits(String activityId);
+    Result<List<CreditActivityVO>> queryCreditsActivities();
 
-    Result queryClaimResult(String claimId);
+    boolean isActivityAdmin();
 
-    Result queryCreditBalance();
+    Result<List<CreditActivityVO>> queryManagedActivities();
 
-    Result queryCreditLedger(int current, int size);
+    Result<Void> editActivity(String activityId, CreditsDTO body);
 
-    Result addNormalCredits(CreditsDTO creditsDTO);
+    Result<Void> setActivityEnabled(String activityId, boolean enabled);
 
-    Result addTimedCredits(CreditsDTO creditsDTO);
+    Result<Void> joinActivity(String activityId);
+
+    Result<Void> submitActivityWork(String activityId, ActivitySubmissionDTO body);
+
+    Result<CreditClaimVO> claimCredits(String activityId);
+
+    Result<CreditClaimVO> queryClaimResult(String claimId);
+
+    Result<CreditBalanceVO> queryCreditBalance();
+
+    Result<List<CreditLedgerVO>> queryCreditLedger(CreditLedgerQueryDTO query);
+
+    Result<Map<String, String>> addNormalCredits(CreditsDTO creditsDTO);
+
+    Result<Map<String, String>> addTimedCredits(CreditsDTO creditsDTO);
 }

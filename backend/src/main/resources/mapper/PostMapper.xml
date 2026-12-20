@@ -1,0 +1,167 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.aicreationcredits.mapper.PostMapper">
+    <!-- p 为作品。好友和自定义名单互斥。调用方还需过滤作者封禁与双向拉黑。 -->
+    <sql id="visible">
+        (p.author_id = #{viewer} OR p.visibility = 'PUBLIC'
+         OR (#{viewer} > 0 AND (
+            (p.visibility = 'FRIENDS'
+             AND EXISTS (SELECT 1 FROM tb_follow WHERE user_id = #{viewer} AND author_id = p.author_id)
+             AND EXISTS (SELECT 1 FROM tb_follow WHERE user_id = p.author_id AND author_id = #{viewer}))
+            OR (p.visibility = 'EXCEPT' AND NOT EXISTS (
+                SELECT 1 FROM tb_post_exclude WHERE post_id = p.id AND user_id = #{viewer}))
+         )))
+    </sql>
+
+    <sql id="accessible">
+        p.deleted = 0 AND <include refid="com.aicreationcredits.mapper.SocialMapper.unblocked"/>
+        AND <include refid="com.aicreationcredits.mapper.PostMapper.visible"/>
+    </sql>
+
+    <sql id="counts">
+        (SELECT COUNT(*) FROM tb_post_reaction r WHERE r.post_id = p.id AND r.kind = 'LIKE') AS like_count,
+        (SELECT COUNT(*) FROM tb_post_reaction r WHERE r.post_id = p.id AND r.kind = 'SAVE') AS save_count,
+        (SELECT COUNT(*) FROM tb_post_image pic JOIN tb_post_remix m ON m.image_id = pic.id
+         WHERE pic.post_id = p.id AND m.completed_at IS NOT NULL) AS remix_count
+    </sql>
+
+    <sql id="card">
+        CAST(p.id AS CHAR) AS id, p.author_id, p.title, p.category, p.published_at, p.edited_at,
+        p.show_prompt, p.allow_remix, p.allow_download,
+        u.nick_name, u.icon, u.public_no, CAST(cover.id AS CHAR) AS cover_id, task.aspect_ratio AS ratio,
+        CASE WHEN p.author_id = #{viewer} THEN p.visibility END AS visibility,
+        CASE WHEN p.author_id = #{viewer} THEN p.pin_order END AS pin_order,
+        EXISTS (SELECT 1 FROM tb_follow WHERE user_id = #{viewer} AND author_id = p.author_id) AS following,
+        EXISTS (SELECT 1 FROM tb_follow WHERE user_id = p.author_id AND author_id = #{viewer}) AS follows_me,
+        EXISTS (SELECT 1 FROM tb_post_reaction WHERE post_id = p.id AND user_id = #{viewer} AND kind = 'LIKE') AS liked,
+        EXISTS (SELECT 1 FROM tb_post_reaction WHERE post_id = p.id AND user_id = #{viewer} AND kind = 'SAVE') AS saved,
+        (SELECT COUNT(*) FROM tb_post_image WHERE post_id = p.id) AS image_count,
+        <include refid="com.aicreationcredits.mapper.PostMapper.counts"/>
+    </sql>
+
+    <sql id="sources">
+        FROM tb_post p JOIN tb_user u ON u.id = p.author_id
+        JOIN tb_post_image cover ON cover.post_id = p.id AND cover.position = 0
+        JOIN tb_image_file f ON f.id = cover.asset_id AND f.user_id = p.author_id
+        JOIN tb_image_task task ON task.id = f.task_id
+    </sql>
+
+    <select id="author" resultType="long">
+        SELECT author_id FROM tb_post WHERE id = #{id} AND deleted = 0
+    </select>
+    <select id="lockOwn" resultType="long">
+        SELECT id FROM tb_post WHERE id = #{id} AND author_id = #{viewer} AND deleted = 0 FOR UPDATE
+    </select>
+
+    <select id="detail" resultType="com.aicreationcredits.vo.PostVO">
+        SELECT <include refid="card"/>, p.body, p.topics
+        <include refid="sources"/> WHERE p.id = #{id} AND <include refid="accessible"/>
+    </select>
+
+    <select id="pictures" resultType="com.aicreationcredits.vo.PostVO$Picture">
+        SELECT CAST(i.id AS CHAR) AS id,
+               CASE WHEN p.author_id = #{viewer} THEN CAST(i.asset_id AS CHAR) END AS asset_id,
+               CASE WHEN p.show_prompt OR p.author_id = #{viewer} THEN i.display_prompt END AS prompt,
+               t.model_code, t.aspect_ratio, t.quality,
+               (SELECT COUNT(*) FROM tb_post_remix m WHERE m.image_id = i.id AND m.completed_at IS NOT NULL) AS remix_count
+        FROM tb_post_image i JOIN tb_post p ON p.id = i.post_id JOIN tb_user u ON u.id = p.author_id
+        JOIN tb_image_file f ON f.id = i.asset_id AND f.user_id = p.author_id
+        JOIN tb_image_task t ON t.id = f.task_id
+        WHERE i.post_id = #{id} AND <include refid="accessible"/>
+        ORDER BY i.position
+    </select>
+
+    <select id="file" resultType="com.aicreationcredits.entity.ImageFile">
+        SELECT f.* FROM tb_post_image i JOIN tb_post p ON p.id = i.post_id
+        JOIN tb_user u ON u.id = p.author_id JOIN tb_image_file f ON f.id = i.asset_id AND f.user_id = p.author_id
+        WHERE i.id = #{image} AND f.purged = 0 AND f.trashed = 0 AND <include refid="accessible"/>
+        <if test="original">AND (p.allow_download = 1 OR p.author_id = #{viewer})</if>
+    </select>
+    <select id="excluded" resultType="long">
+        SELECT user_id FROM tb_post_exclude WHERE post_id = #{id}
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="post.id">
+        INSERT INTO tb_post(author_id, title, body, category, topics, visibility, show_prompt, allow_remix, allow_download)
+        VALUES (#{author}, #{form.title}, #{form.body}, #{form.category}, #{form.topics}, #{form.visibility},
+                #{form.showPrompt}, #{form.allowRemix}, #{form.allowDownload})
+    </insert>
+    <update id="update">
+        UPDATE tb_post SET title = #{form.title}, body = #{form.body}, category = #{form.category},
+               topics = #{form.topics}, visibility = #{form.visibility}, show_prompt = #{form.showPrompt},
+               allow_remix = #{form.allowRemix}, allow_download = #{form.allowDownload}, edited_at = UTC_TIMESTAMP(3)
+        WHERE id = #{id}
+    </update>
+    <insert id="picturesUpsert">
+        INSERT INTO tb_post_image(post_id, asset_id, position, display_prompt) VALUES
+        <foreach collection="images" item="image" index="pos" separator=",">
+            (#{id}, #{image.assetId}, #{pos}, #{image.prompt})
+        </foreach>
+        ON DUPLICATE KEY UPDATE position = VALUES(position), display_prompt = VALUES(display_prompt)
+    </insert>
+    <delete id="clearExcluded">
+        DELETE FROM tb_post_exclude WHERE post_id = #{id}
+    </delete>
+    <insert id="exclude">
+        INSERT INTO tb_post_exclude(post_id, user_id) VALUES
+        <foreach collection="ids" item="user" separator=",">(#{id}, #{user})</foreach>
+    </insert>
+    <update id="delete">
+        UPDATE tb_post SET deleted = 1, pin_order = NULL WHERE id = #{id}
+    </update>
+
+    <insert id="react">
+        INSERT INTO tb_post_reaction(user_id, post_id, kind) VALUES(#{viewer}, #{id}, #{kind})
+        ON DUPLICATE KEY UPDATE kind = tb_post_reaction.kind
+    </insert>
+    <delete id="undo">
+        DELETE FROM tb_post_reaction WHERE user_id = #{viewer} AND post_id = #{id} AND kind = #{kind}
+    </delete>
+    <select id="pins" resultType="long">
+        SELECT id FROM tb_post WHERE author_id = #{author} AND deleted = 0 AND pin_order IS NOT NULL ORDER BY pin_order
+    </select>
+    <update id="clearPins">
+        UPDATE tb_post SET pin_order = NULL WHERE author_id = #{author} AND pin_order IS NOT NULL
+    </update>
+    <update id="setPins">
+        UPDATE tb_post SET pin_order = FIELD(id,
+            <foreach collection="ids" item="id" separator=",">#{id}</foreach>)
+        WHERE author_id = #{author} AND deleted = 0 AND id IN
+            <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+    </update>
+    <select id="links" resultType="com.aicreationcredits.vo.PostVO">
+        SELECT CAST(p.id AS CHAR) AS id, p.title FROM tb_post_image i JOIN tb_post p ON p.id = i.post_id
+        WHERE i.asset_id = #{asset} AND p.author_id = #{author} AND p.deleted = 0 ORDER BY p.published_at DESC
+    </select>
+    <insert id="view">
+        INSERT INTO tb_post_view(post_id, viewer, view_day)
+        VALUES(#{id}, #{visitor}, DATE(TIMESTAMPADD(HOUR, 8, UTC_TIMESTAMP())))
+        ON DUPLICATE KEY UPDATE view_day = tb_post_view.view_day
+    </insert>
+    <select id="stats" resultType="com.aicreationcredits.vo.PostVO$Stats">
+        SELECT <include refid="com.aicreationcredits.mapper.PostMapper.counts"/>,
+               (SELECT COUNT(*) FROM tb_post_view WHERE post_id = p.id) AS views,
+               (SELECT COUNT(DISTINCT m.user_id) FROM tb_post_image i JOIN tb_post_remix m ON m.image_id = i.id
+                WHERE i.post_id = p.id AND m.completed_at IS NOT NULL) AS remix_users
+        FROM tb_post p WHERE p.id = #{id} AND p.author_id = #{author} AND p.deleted = 0
+    </select>
+
+    <select id="remixAuthor" resultType="long">
+        SELECT p.author_id FROM tb_post_image i JOIN tb_post p ON p.id = i.post_id JOIN tb_user u ON u.id = p.author_id
+        WHERE i.id = #{image} AND p.allow_remix = 1 AND p.show_prompt = 1 AND <include refid="accessible"/>
+    </select>
+    <insert id="startRemix">
+        INSERT INTO tb_post_remix(task_id, image_id, user_id) VALUES(#{task}, #{image}, #{viewer})
+    </insert>
+    <select id="remixImage" resultType="long">
+        SELECT image_id FROM tb_post_remix WHERE task_id = #{task}
+    </select>
+    <update id="completeRemix">
+        UPDATE tb_post_remix m
+        JOIN tb_image_task t ON t.id = #{task} AND m.task_id = COALESCE(t.root_task_id, t.id)
+        JOIN tb_post_image i ON i.id = m.image_id
+        JOIN tb_post p ON p.id = i.post_id
+        SET m.completed_at = UTC_TIMESTAMP(3)
+        WHERE m.completed_at IS NULL AND m.user_id != p.author_id AND m.user_id = t.user_id
+    </update>
+</mapper>

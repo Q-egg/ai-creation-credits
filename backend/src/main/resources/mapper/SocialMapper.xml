@@ -1,0 +1,136 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.aicreationcredits.mapper.SocialMapper">
+    <!-- 先锁编号较小的账号。互关、拉黑、互动和发消息必须在同一对账号内串行判断。 -->
+    <select id="lockPeople" resultType="long">
+        SELECT id FROM tb_user WHERE id IN (#{me}, #{other}) AND banned = 0 ORDER BY id FOR UPDATE
+    </select>
+
+    <sql id="relationship">
+        u.id, u.public_no, u.nick_name, u.icon,
+        EXISTS (SELECT 1 FROM tb_follow WHERE user_id = #{viewer} AND author_id = u.id) AS following,
+        EXISTS (SELECT 1 FROM tb_follow WHERE user_id = u.id AND author_id = #{viewer}) AS follows_me,
+        EXISTS (SELECT 1 FROM tb_user_block WHERE user_id = #{viewer} AND target_id = u.id) AS blocked,
+        EXISTS (SELECT 1 FROM tb_user_block WHERE user_id = u.id AND target_id = #{viewer}) AS blocked_me
+    </sql>
+
+    <sql id="unblocked">
+        u.banned = 0
+        AND NOT EXISTS (SELECT 1 FROM tb_user_block WHERE user_id = #{viewer} AND target_id = u.id)
+        AND NOT EXISTS (SELECT 1 FROM tb_user_block WHERE user_id = u.id AND target_id = #{viewer})
+    </sql>
+
+    <sql id="counts">
+        (SELECT COUNT(*) FROM tb_follow WHERE author_id = u.id) AS fans,
+        (SELECT COUNT(*) FROM tb_post p WHERE p.author_id = u.id AND p.deleted = 0
+            AND <include refid="com.aicreationcredits.mapper.PostMapper.visible"/>) AS post_count
+    </sql>
+
+    <select id="peer" resultType="com.aicreationcredits.vo.ProfileVO">
+        SELECT <include refid="relationship"/> FROM tb_user u WHERE u.id = #{target} AND u.banned = 0
+    </select>
+    <select id="profile" resultType="com.aicreationcredits.vo.ProfileVO">
+        SELECT <include refid="relationship"/>, <include refid="counts"/>,
+               info.city, info.introduce, info.cover,
+               (SELECT COUNT(*) FROM tb_follow WHERE user_id = u.id) AS followee,
+               (SELECT COUNT(*) FROM tb_post p JOIN tb_post_reaction r ON r.post_id = p.id
+                WHERE p.author_id = u.id AND p.deleted = 0 AND r.kind IN ('LIKE','SAVE')) AS received
+        FROM tb_user u LEFT JOIN tb_user_info info ON info.user_id = u.id
+        WHERE u.id = #{target} AND u.banned = 0
+    </select>
+
+    <select id="people" resultType="com.aicreationcredits.vo.ProfileVO">
+        SELECT <include refid="relationship"/>, <include refid="counts"/>
+        <if test="kind == 'UPDATES'">
+            , EXISTS(SELECT 1 FROM tb_post p WHERE p.author_id = u.id AND p.deleted = 0
+                AND <include refid="com.aicreationcredits.mapper.PostMapper.visible"/>
+                AND (f.seen_at IS NULL OR p.published_at > f.seen_at)) AS has_updates
+        </if>
+        FROM tb_user u
+        <choose>
+            <when test="kind == 'FOLLOWING' or kind == 'UPDATES'">
+                JOIN tb_follow f ON f.user_id = #{target} AND f.author_id = u.id
+            </when>
+            <when test="kind == 'FANS' or kind == 'FRIENDS'">
+                JOIN tb_follow f ON f.author_id = #{target} AND f.user_id = u.id
+                <if test="kind == 'FRIENDS'">
+                    JOIN tb_follow fm ON fm.author_id = u.id AND fm.user_id = #{target}
+                </if>
+            </when>
+            <when test="kind == 'BLOCKS'">
+                JOIN tb_user_block b ON b.user_id = #{viewer} AND b.target_id = u.id
+            </when>
+        </choose>
+        <where>
+            <if test="kind != 'BLOCKS'">AND <include refid="unblocked"/></if>
+            <if test="keyword != null and keyword != ''">
+                AND (INSTR(u.nick_name, #{keyword}) > 0 OR CAST(u.public_no AS CHAR) = #{keyword})
+            </if>
+        </where>
+        ORDER BY
+        <choose>
+            <when test="kind == 'UPDATES'">
+                (SELECT MAX(p.published_at) FROM tb_post p WHERE p.author_id = u.id AND p.deleted = 0
+                 AND <include refid="com.aicreationcredits.mapper.PostMapper.visible"/>) DESC,
+            </when>
+            <when test="kind == 'BLOCKS'">b.created_at DESC,</when>
+            <when test="kind == 'SEARCH'">CAST(u.public_no AS CHAR) = #{keyword} DESC, fans DESC,</when>
+            <otherwise>f.created_at DESC,</otherwise>
+        </choose> u.id DESC LIMIT #{offset}, #{size}
+    </select>
+
+    <select id="selected" resultType="com.aicreationcredits.vo.ProfileVO">
+        SELECT <include refid="relationship"/> FROM tb_user u WHERE u.id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+    </select>
+
+    <insert id="follow">
+        INSERT INTO tb_follow(user_id, author_id) VALUES(#{viewer}, #{target})
+    </insert>
+    <delete id="unfollow">
+        DELETE FROM tb_follow WHERE user_id = #{viewer} AND author_id = #{target}
+    </delete>
+    <update id="markSeen">
+        UPDATE tb_follow SET seen_at = UTC_TIMESTAMP(3) WHERE user_id = #{viewer} AND author_id = #{target}
+    </update>
+    <insert id="block">
+        INSERT INTO tb_user_block(user_id, target_id) VALUES(#{viewer}, #{target})
+    </insert>
+    <delete id="unblock">
+        DELETE FROM tb_user_block WHERE user_id = #{viewer} AND target_id = #{target}
+    </delete>
+    <delete id="clearInteractions">
+        DELETE r FROM tb_post_reaction r JOIN tb_post p ON r.post_id = p.id
+        WHERE (r.user_id = #{viewer} AND p.author_id = #{target})
+           OR (r.user_id = #{target} AND p.author_id = #{viewer})
+    </delete>
+
+    <select id="visibility" resultType="string">
+        SELECT visibility FROM tb_user_privacy WHERE user_id = #{target} AND kind = #{kind}
+    </select>
+    <select id="excluded" resultType="long">
+        SELECT target_id FROM tb_privacy_exclude WHERE user_id = #{target} AND kind = #{kind}
+    </select>
+    <select id="visibleLists" resultType="string">
+        SELECT k.kind FROM (SELECT 'LIKE' AS kind UNION ALL SELECT 'SAVE' UNION ALL
+                             SELECT 'FANS' UNION ALL SELECT 'FOLLOWING') k
+        LEFT JOIN tb_user_privacy v ON v.user_id = #{target} AND v.kind = k.kind
+        WHERE v.visibility IS NULL OR v.visibility = 'PUBLIC'
+           OR (v.visibility = 'FRIENDS'
+               AND EXISTS(SELECT 1 FROM tb_follow WHERE user_id = #{viewer} AND author_id = #{target})
+               AND EXISTS(SELECT 1 FROM tb_follow WHERE user_id = #{target} AND author_id = #{viewer}))
+           OR (v.visibility = 'EXCEPT' AND NOT EXISTS (SELECT 1 FROM tb_privacy_exclude x
+                WHERE x.user_id = #{target} AND x.kind = k.kind AND x.target_id = #{viewer}))
+    </select>
+    <insert id="saveVisibility">
+        INSERT INTO tb_user_privacy(user_id, kind, visibility) VALUES(#{viewer}, #{kind}, #{visibility})
+        ON DUPLICATE KEY UPDATE visibility = #{visibility}
+    </insert>
+    <delete id="clearExcluded">
+        DELETE FROM tb_privacy_exclude WHERE user_id = #{viewer} AND kind = #{kind}
+    </delete>
+    <insert id="exclude">
+        INSERT INTO tb_privacy_exclude(user_id, kind, target_id) VALUES
+        <foreach collection="ids" item="id" separator=",">(#{viewer}, #{kind}, #{id})</foreach>
+    </insert>
+</mapper>

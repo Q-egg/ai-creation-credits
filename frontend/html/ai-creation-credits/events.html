@@ -1,0 +1,494 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self' blob: data:; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>热门活动</title>
+    <link rel="icon" type="image/svg+xml" href="logo.svg" />
+    <link rel="stylesheet" href="styles/events.css" />
+
+    <script src="scripts/entry.js"></script>
+    <script type="module" src="scripts/events.js"></script>
+  </head>
+  <body>
+    <header>
+      <h1>热门活动</h1>
+      <div class="find">
+        <input
+          autocomplete="off"
+          aria-label="搜索活动或关键词"
+          placeholder="搜索活动、创作主题"
+          type="search"
+          id="term"
+        /><button id="clearTerm" aria-label="清空搜索" hidden>
+          <svg
+            width="20"
+            height="20"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M5.6 5.6 18.4 18.4M18.4 5.6 5.6 18.4" />
+          </svg></button
+        ><button id="search" aria-label="搜索">
+          <svg
+            width="20"
+            height="20"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <circle cx="10.6" cy="10.6" r="7.2" />
+            <path d="m16 16 4.7 4.7" />
+          </svg>
+        </button>
+      </div>
+      <div class="credit vA">
+        <span class="balance"><strong></strong><span>点</span></span
+        ><span class="topup">充值</span>
+      </div>
+    </header>
+    <main>
+      <section class="top" aria-label="今日推荐">
+        <div class="hero" id="hero">
+          <div id="scene"></div>
+          <div class="heroInk">
+            <div class="slotHead">
+              <span
+                ><svg
+                  aria-hidden="true"
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path
+                    fill="currentColor"
+                    stroke-width="1.2"
+                    d="M14.35 1.9 3.5 13.4l7.3-.1-1.22 8.8L20.5 10.2l-7.4.18Z"
+                  />
+                </svg>
+                限时秒杀</span
+              ><i></i
+              ><button id="slots" aria-haspopup="true" aria-expanded="false" aria-label="切换场次">
+                <span>20:00 场</span
+                ><svg
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="m6.5 9.3 5.5 5.5 5.5-5.5" />
+                </svg>
+              </button>
+            </div>
+            <h2 id="headline">冬日创作礼</h2>
+            <div class="heroMeta">
+              <span>每人 <b id="value">88</b> 点</span><i></i><span id="stock">剩余 200 份</span>
+            </div>
+            <div class="rushLine">
+              <button id="rush"></button>
+              <div class="watch" id="ticking">
+                <span id="tickText">距开抢</span><time id="clock" aria-live="off"></time>
+              </div>
+            </div>
+          </div>
+          <button id="rules">
+            活动规则
+            <svg
+              width="20"
+              height="20"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="m9 5 7 7-7 7" />
+            </svg>
+          </button>
+        </div>
+        <div class="daily">
+          <div class="dailyHead">
+            <h2>每日签到</h2>
+            <button id="signHelp">
+              签到规则
+              <svg
+                width="20"
+                height="20"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="m9 5 7 7-7 7" />
+              </svg>
+            </button>
+          </div>
+          <p id="streak"></p>
+          <div id="week"></div>
+          <button id="signNow">签到领 5 点</button>
+          <div class="myLinks">
+            <button id="joined">
+              <svg
+                aria-hidden="true"
+                width="20"
+                height="20"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path
+                  d="M7.3 6h9.4c2.5 0 3.8 1.1 3.8 3.5v1.4a2.12 2.12 0 0 0 0 4.2v1.4c0 2.4-1.3 3.5-3.8 3.5H7.3c-2.5 0-3.8-1.1-3.8-3.5v-1.4a2.12 2.12 0 0 0 0-4.2V9.5C3.5 7.1 4.8 6 7.3 6Z"
+                />
+                <path d="M15 8.8v1.1m0 2.55v1.1m0 2.55v1.1M6.8 3.1h10.4" />
+              </svg>
+              我的参与<span id="dot" hidden></span>
+            </button>
+            <i></i
+            ><button id="rewards">
+              <svg
+                aria-hidden="true"
+                width="20"
+                height="20"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <rect x="4.3" y="3" width="15.4" height="18.25" rx="3.4" />
+                <path d="M8.5 8H15m-6.5 4.1h7m-7 4.1h4.2" />
+              </svg>
+              奖励记录
+            </button>
+          </div>
+        </div>
+      </section>
+      <nav class="browse" aria-label="活动分类">
+        <div class="tabs">
+          <button data-filter="全部" aria-pressed="true">全部活动</button
+          ><button data-filter="常规">常规活动</button><button data-filter="限时">限时活动</button
+          ><button data-filter="节日">节日限定</button><button data-filter="已过期">已过期活动</button>
+        </div>
+        <div class="sortBox">
+          <button id="sort" aria-label="按活动时间排序" aria-expanded="false">
+            <svg
+              aria-hidden="true"
+              width="20"
+              height="20"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M4 5.5h16M4 12h10M4 18.5h5" />
+            </svg>
+            <span>最新发布</span>
+            <svg
+              width="20"
+              height="20"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="m6.5 9.3 5.5 5.5 5.5-5.5" />
+            </svg>
+          </button>
+        </div>
+      </nav>
+      <div id="query" hidden><span></span><button id="allAgain">清除搜索</button></div>
+      <section id="gallery" aria-label="创作活动"></section>
+      <div id="noResults" hidden>没有找到相关活动<button id="showAll">查看全部</button></div>
+    </main>
+    <div id="menu" hidden></div>
+    <dialog id="story" aria-labelledby="storyTitle">
+      <div class="backdrop"></div>
+      <article class="note">
+        <div class="bigCover"><img id="poster" alt="" /></div>
+        <div class="noteSide">
+          <div class="publisher">
+            <div class="stamp"></div>
+            <span>造相活动</span
+            ><button aria-label="关闭活动详情" id="dismiss">
+              <svg
+                width="20"
+                height="20"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M5.6 5.6 18.4 18.4M18.4 5.6 5.6 18.4" />
+              </svg>
+            </button>
+          </div>
+          <div class="reading">
+            <h2 id="storyTitle"></h2>
+            <p id="storyCopy"></p>
+            <div class="facts"></div>
+            <div class="steps"></div>
+            <div class="submission"></div>
+          </div>
+          <footer id="storyFoot"></footer>
+        </div>
+      </article>
+    </dialog>
+    <dialog id="eventGuide" aria-labelledby="guideTitle passTitle">
+      <div class="passPhotoBox">
+        <img id="passPhoto" alt="" />
+        <div class="tinyFlash">
+          <svg
+            aria-hidden="true"
+            width="20"
+            height="20"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path
+              fill="currentColor"
+              stroke-width="1.2"
+              d="M14.35 1.9 3.5 13.4l7.3-.1-1.22 8.8L20.5 10.2l-7.4.18Z"
+            />
+          </svg>
+          限时秒杀
+        </div>
+        <div class="passLegend">
+          <h2 id="passTitle"></h2>
+          <div class="passWhen"><span id="passTime"></span><span>北京时间</span></div>
+          <div id="jumpSlots" role="group" aria-label="切换活动场次">
+            <button data-idx="0"><b>12:00</b><small></small></button>
+            <button data-idx="1"><b>20:00</b><small></small></button>
+            <button data-idx="2"><b>22:00</b><small></small></button>
+          </div>
+        </div>
+      </div>
+      <section class="ruleArea">
+        <div class="guideHead">
+          <h2 id="guideTitle">活动规则</h2>
+          <button id="guideClose" aria-label="关闭活动规则">
+            <svg
+              width="20"
+              height="20"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path d="M5.6 5.6 18.4 18.4M18.4 5.6 5.6 18.4" />
+            </svg>
+          </button>
+        </div>
+        <div id="guideScroll">
+          <div class="numbers">
+            <div class="award">
+              <span>每份奖励</span><strong><b id="eachValue"></b> 点</strong>
+            </div>
+            <div class="leftStock">
+              <div>
+                <span>剩余名额</span><em><b id="remaining"></b><span id="spaceTotal"></span></em>
+              </div>
+              <progress id="passStock" value="0" max="200"></progress>
+            </div>
+          </div>
+          <div class="explain">
+            <div class="ruleLine">
+              <span
+                ><svg
+                  aria-hidden="true"
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <circle cx="9.4" cy="8.25" r="3.9" />
+                  <path
+                    d="M2.8 20c.3-3.4 2.65-5.37 6.6-5.37 3.96 0 6.3 1.97 6.6 5.37m.15-15.37a3.82 3.82 0 0 1 0 7.37m2 3.03c1.92.8 2.93 2.45 3.05 4.71"
+                  /></svg
+              ></span>
+              <div>
+                <h3>参与资格</h3>
+                <p>登录后即可参加。每个账号每场限领一次。</p>
+              </div>
+            </div>
+            <div class="ruleLine">
+              <span
+                ><svg
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <circle cx="12" cy="12" r="9.25" />
+                  <path d="M12 6.9v5.28l3.6 2.14" /></svg
+              ></span>
+              <div>
+                <h3>如何抢点</h3>
+                <p>开抢后点击「立即抢点」，无需签到或投稿。名额按受理顺序分配，领完即止。</p>
+              </div>
+            </div>
+            <div class="ruleLine">
+              <span
+                ><svg
+                  aria-hidden="true"
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <rect x="4.3" y="3" width="15.4" height="18.25" rx="3.4" />
+                  <path d="M8.5 8H15m-6.5 4.1h7m-7 4.1h4.2" /></svg
+              ></span>
+              <div>
+                <h3>奖励发放</h3>
+                <p>显示「发放中」就已预留名额，无需重复领取。到账后，右上角余额会自动更新。</p>
+              </div>
+            </div>
+          </div>
+          <div class="ask">
+            <h3>常见问题</h3>
+            <details>
+              <summary>
+                页面还有名额，为什么没抢到？
+                <svg
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="m6.5 9.3 5.5 5.5 5.5-5.5" />
+                </svg>
+              </summary>
+              <p>
+                页面上的数字可能稍有延迟。多人同时申领时，以系统受理时的剩余名额为准。只报名或打开活动页面不会占用名额。
+              </p>
+            </details>
+            <details>
+              <summary>
+                点数没到账怎么办？
+                <svg
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="m6.5 9.3 5.5 5.5 5.5-5.5" />
+                </svg>
+              </summary>
+              <p>
+                先查看<button id="ruleRecords">奖励记录</button
+                >。显示「发放中」时可以关闭弹窗，无需重复领取。如果显示「发放失败」，活动仍在进行且有剩余名额时，可以重新申领。
+              </p>
+            </details>
+            <details>
+              <summary>
+                领过一场，还能参加下一场吗？
+                <svg
+                  width="20"
+                  height="20"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="m6.5 9.3 5.5 5.5 5.5-5.5" />
+                </svg>
+              </summary>
+              <p>可以。每场独立计数，上一场的领取结果不会影响下一场。切换场次即可查看开抢时间和本场奖励。</p>
+            </details>
+          </div>
+        </div>
+        <footer class="guideFoot">
+          <div class="liveFacts">
+            <span id="rulePhase" role="status"></span><time id="ruleClock" aria-live="off"></time
+            ><span id="ruleStatus"></span>
+          </div>
+          <button id="ruleRush" class="solid"></button>
+        </footer>
+      </section>
+    </dialog>
+    <dialog id="sheet" aria-labelledby="sheetTitle">
+      <div class="sheetHead">
+        <h2 id="sheetTitle"></h2>
+        <button aria-label="关闭窗口" id="hideSheet">
+          <svg
+            width="20"
+            height="20"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M5.6 5.6 18.4 18.4M18.4 5.6 5.6 18.4" />
+          </svg>
+        </button>
+      </div>
+      <div id="sheetBody"></div>
+      <div id="sheetFoot" hidden></div>
+    </dialog>
+    <div id="toast" hidden role="status"></div>
+    <div id="collected" hidden></div>
+  </body>
+</html>

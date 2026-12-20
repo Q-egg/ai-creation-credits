@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.aicreationcredits.mapper.StudioContentMapper">
+    <sql id="content">
+        SELECT CAST(c.id AS CHAR) AS id, c.kind, c.title, c.body, c.category, CAST(c.presentation AS CHAR) AS presentation,
+               CAST(c.activity_id AS CHAR) AS activityId, c.enabled, c.sort_order AS sortOrder,
+               CASE WHEN c.cover_format != '' THEN CONCAT('/api/content/public/images/content/', c.id)
+                    ELSE c.default_image END AS imageUrl
+        FROM tb_studio_content c WHERE c.deleted = 0
+    </sql>
+
+    <sql id="published">
+        AND c.enabled = 1 AND (c.kind != 'BANNER' OR EXISTS (
+            SELECT 1 FROM tb_credit_activity a
+            LEFT JOIN tb_credit_seckill_activity s ON s.activity_id = a.id
+            WHERE a.id = c.activity_id AND a.status = 1 AND (a.type = 0 OR s.end_time > UTC_TIMESTAMP(3))
+        ))
+    </sql>
+
+    <select id="list" resultType="com.aicreationcredits.dto.StudioContentDTO">
+        <include refid="content"/>
+        <if test="!admin"><include refid="published"/></if>
+        <if test="templatesOnly">AND c.kind = 'TEMPLATE'</if>
+        ORDER BY c.sort_order, c.id
+    </select>
+
+    <select id="reactions" resultType="com.aicreationcredits.vo.ContentReactionVO">
+        SELECT CAST(c.id AS CHAR) AS contentId,
+               c.prior_likes + COUNT(CASE WHEN r.kind = 'LIKE' THEN 1 END) AS likeCount,
+               COUNT(CASE WHEN r.kind = 'SAVE' THEN 1 END) AS saveCount,
+               DATE_FORMAT(MAX(CASE WHEN r.user_id = #{userId} AND r.kind = 'LIKE' THEN r.create_time END),
+                           '%Y-%m-%dT%H:%i:%s.%fZ') AS likedAt,
+               DATE_FORMAT(MAX(CASE WHEN r.user_id = #{userId} AND r.kind = 'SAVE' THEN r.create_time END),
+                           '%Y-%m-%dT%H:%i:%s.%fZ') AS savedAt,
+               MAX(CASE WHEN r.user_id = #{userId} AND r.kind = 'LIKE' THEN 1 ELSE 0 END) AS liked,
+               MAX(CASE WHEN r.user_id = #{userId} AND r.kind = 'SAVE' THEN 1 ELSE 0 END) AS saved
+        FROM tb_studio_content c LEFT JOIN tb_content_reaction r ON r.content_id = c.id
+        WHERE c.kind = 'TEMPLATE' AND c.enabled = 1 AND c.deleted = 0
+        <if test="contentId != null">AND c.id = #{contentId}</if>
+        GROUP BY c.id
+    </select>
+
+    <insert id="react">
+        INSERT INTO tb_content_reaction(content_id, user_id, kind) VALUES (#{contentId}, #{userId}, #{kind})
+        ON DUPLICATE KEY UPDATE kind = tb_content_reaction.kind
+    </insert>
+
+    <delete id="undo">
+        DELETE FROM tb_content_reaction WHERE content_id = #{contentId} AND user_id = #{userId} AND kind = #{kind}
+    </delete>
+
+    <select id="lock" resultType="com.aicreationcredits.dto.StudioContentDTO">
+        <include refid="content"/> AND c.id = #{id} FOR UPDATE
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="item.id">
+        INSERT INTO tb_studio_content (kind, title, body, category, sort_order, enabled, cover_image, cover_format)
+        VALUES (#{item.kind}, #{item.title}, #{item.body}, #{item.category}, #{item.sortOrder},
+                #{item.enabled}, #{item.coverImage}, #{format})
+    </insert>
+
+    <update id="update">
+        UPDATE tb_studio_content
+        SET title = #{item.title}, body = #{item.body}, category = #{item.category},
+            enabled = #{item.enabled}, sort_order = #{item.sortOrder}, activity_id = #{item.activityId}
+        <if test="item.coverImage != null">
+            , cover_image = #{item.coverImage}, cover_format = #{format}
+        </if>
+        WHERE id = #{id} AND deleted = 0
+    </update>
+
+    <update id="delete">
+        UPDATE tb_studio_content SET deleted = 1, enabled = 0, cover_image = NULL, cover_format = NULL
+        WHERE id = #{id} AND deleted = 0 AND kind != 'BANNER'
+    </update>
+
+    <select id="picture" resultType="com.aicreationcredits.mapper.StudioContentMapper$Picture">
+        SELECT cover_image AS bytes, cover_format AS format
+        <choose>
+            <when test="activity">
+                FROM tb_credit_activity WHERE id = #{id}
+                <if test="!admin">AND status = 1</if>
+            </when>
+            <otherwise>
+                FROM tb_studio_content c WHERE c.id = #{id} AND c.deleted = 0
+                <if test="!admin"><include refid="published"/></if>
+            </otherwise>
+        </choose>
+        AND cover_format != ''
+    </select>
+</mapper>

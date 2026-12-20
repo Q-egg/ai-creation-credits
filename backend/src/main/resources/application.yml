@@ -1,0 +1,111 @@
+ai-creation-credits:
+  console-password-hash: ${CONSOLE_PASSWORD_HASH:${dev.console-password-hash:}}
+  activity-admin-ids: ${ACTIVITY_ADMIN_IDS:}
+  payment-timeout:
+    policies:
+      recharge:
+        wait-time: 5m
+        check-intervals: [5m]
+        cancel-handler: rechargeTimeoutHandler
+  # 仅明确激活单一 local 或 dev profile 并设置 mode=local 时打印调试验证码。
+  sms:
+    mode: ${dev.sms.mode:disabled}
+    access-key-id: ${dev.sms.access-key-id:}
+    access-key-secret: ${dev.sms.access-key-secret:}
+    sign-name: ${dev.sms.sign-name:}
+    template-code: ${dev.sms.template-code:}
+  dashscope:
+    # false 让百炼客户端直连，true 沿用 JVM 代理设置。
+    use-proxy: ${dev.dashscope.use-proxy:true}
+  image-generation:
+    upload-ttl: 24h
+    oss:
+      endpoint: ${dev.image-generation.oss.endpoint:}
+      region: ${dev.image-generation.oss.region:}
+      bucket: ${dev.image-generation.oss.bucket:}
+      access-key-id: ${dev.image-generation.oss.access-key-id:}
+      access-key-secret: ${dev.image-generation.oss.access-key-secret:}
+      retention-days: ${dev.image-generation.oss.retention-days:0}
+    base-url: ${dev.image-generation.base-url:}
+    api-key: ${dev.image-generation.api-key:}
+    timeout-seconds: ${dev.image-generation.timeout-seconds:300}
+    poll-interval-seconds: ${dev.image-generation.poll-interval-seconds:10}
+    models:
+      mini:
+        model-name: ${dev.image-generation.models.mini.model-name:qwen-image-2.1-turbo}
+        cost-points: 20
+      normal:
+        model-name: ${dev.image-generation.models.normal.model-name:qwen-image-2.1-pro}
+        cost-points: 30
+      high:
+        model-name: ${dev.image-generation.models.high.model-name:qwen-image-3.0}
+        cost-points: 50
+      max:
+        model-name: ${dev.image-generation.models.max.model-name:qwen-image-3.0-pro}
+        cost-points: 100
+  prompt-rewrite:
+    enabled: ${dev.prompt-rewrite.enabled:true}
+    base-url: ${dev.prompt-rewrite.base-url:https://dashscope.aliyuncs.com/compatible-mode/v1}
+    api-key: ${dev.prompt-rewrite.api-key:}
+    model: ${dev.prompt-rewrite.model:deepseek-v4.1-flash-1017}
+    timeout-seconds: ${dev.prompt-rewrite.timeout-seconds:8}
+    max-output-chars: ${dev.prompt-rewrite.max-output-chars:1000}
+server:
+  address: 127.0.0.1
+  port: 8081
+spring:
+  servlet:
+    multipart:
+      max-file-size: 10MB
+      max-request-size: 11MB
+  config:
+    import:
+      - optional:file:./backend/src/main/resources/application-dev.yaml
+      - optional:file:./src/main/resources/application-dev.yaml
+      - optional:file:./application-dev.yaml
+  application:
+    name: ai-creation-credits
+  datasource:
+    driver-class-name: ${dev.datasource.driver-class-name:}
+    url: ${dev.datasource.url:}
+    username: ${dev.datasource.username:}
+    password: ${dev.datasource.password:}
+  redis:
+    host: ${dev.redis.host:localhost}
+    port: ${dev.redis.port:6379}
+    lettuce:
+      pool:
+        max-active: ${dev.redis.lettuce.pool.max-active:8}
+        max-idle: ${dev.redis.lettuce.pool.max-idle:8}
+        min-idle: ${dev.redis.lettuce.pool.min-idle:0}
+        time-between-eviction-runs: ${dev.redis.lettuce.pool.time-between-eviction-runs:}
+  rabbitmq:
+    host: ${dev.rabbitmq.host:localhost}
+    port: ${dev.rabbitmq.port:5672}
+    username: ${dev.rabbitmq.username:}
+    password: ${dev.rabbitmq.password:}
+    virtual-host: ${dev.rabbitmq.virtual-host:/}
+    publisher-confirm-type: ${dev.rabbitmq.publisher-confirm-type:none}
+    publisher-returns: ${dev.rabbitmq.publisher-returns:false}
+    listener:
+      simple:
+        acknowledge-mode: ${dev.rabbitmq.listener.simple.acknowledge-mode:auto}
+        default-requeue-rejected: ${dev.rabbitmq.listener.simple.default-requeue-rejected:true}
+        retry:
+          enabled: ${dev.rabbitmq.listener.simple.retry.enabled:false}
+          max-attempts: ${dev.rabbitmq.listener.simple.retry.max-attempts:3}
+          initial-interval: ${dev.rabbitmq.listener.simple.retry.initial-interval:1s}
+          multiplier: ${dev.rabbitmq.listener.simple.retry.multiplier:1}
+          max-interval: ${dev.rabbitmq.listener.simple.retry.max-interval:10s}
+    template:
+      mandatory: ${dev.rabbitmq.template.mandatory:false}
+  sql:
+    init:
+      mode: always
+  jackson:
+    default-property-inclusion: non_null # JSON处理时忽略非空字段
+mybatis-plus:
+  type-aliases-package: com.aicreationcredits.entity # 别名扫描包
+logging:
+  level:
+    "[com.aicreationcredits]": info

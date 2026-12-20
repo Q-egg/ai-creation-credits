@@ -1,0 +1,152 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.aicreationcredits.mapper.AdminMapper">
+    <select id="overview" resultType="map">
+        SELECT (SELECT COUNT(*) FROM tb_user) AS users,
+               (SELECT COUNT(DISTINCT p.user_id) FROM tb_membership_period p
+                 JOIN tb_recharge_order o ON o.id=p.order_id AND o.status='PAID'
+                 WHERE p.activated_at IS NOT NULL AND p.start_time &lt;= UTC_TIMESTAMP(3)
+                   AND p.end_time > UTC_TIMESTAMP(3)) AS members,
+               (SELECT COALESCE(SUM(amount_fen),0) FROM tb_recharge_order WHERE status='PAID') AS netFen,
+               (SELECT COUNT(*) FROM tb_credit_activity_participation WHERE review_status='PENDING') AS pending,
+               (SELECT COUNT(*) FROM tb_image_task WHERE status IN (0,1,5)) AS running,
+               (SELECT COUNT(*) FROM tb_image_task WHERE status IN (3,4)) AS failed,
+               (SELECT COUNT(*) FROM tb_image_file WHERE task_id IS NOT NULL) AS outputs,
+               (SELECT COALESCE(SUM(available_points),0) FROM tb_credit_account) AS available
+    </select>
+
+    <select id="trend" resultType="map">
+        SELECT DATE_FORMAT(create_time + INTERVAL 8 HOUR,'%Y-%m-%d') AS dayKey,
+               COUNT(*) AS tasks, SUM(status IN (2,6)) AS completed, SUM(status IN (3,4)) AS failed
+        FROM tb_image_task
+        WHERE create_time >= DATE(UTC_TIMESTAMP() + INTERVAL 8 HOUR) - INTERVAL 6 DAY - INTERVAL 8 HOUR
+        GROUP BY dayKey ORDER BY dayKey
+    </select>
+
+    <sql id="userFilter">
+        <if test="q.userId != null">AND u.id=#{q.userId}</if>
+    </sql>
+    <sql id="owner">
+        CAST(u.id AS CHAR) AS userId, u.nick_name AS nickname
+    </sql>
+    <select id="users" resultType="map">
+        SELECT <include refid="owner"/>, CONCAT(LEFT(u.phone,3),'****',RIGHT(u.phone,4)) AS phone,
+               IF(u.banned, 'BANNED','ACTIVE') AS state,
+               COALESCE(a.available_points,0) AS available, COALESCE(a.frozen_points,0) AS frozen,
+               DATE_FORMAT(u.create_time,'%Y-%m-%dT%H:%i:%sZ') AS created
+        FROM tb_user u LEFT JOIN tb_credit_account a ON a.user_id=u.id
+        WHERE 1=1 <include refid="userFilter"/>
+        <if test="q.keyword != null">
+            AND (CAST(u.id AS CHAR)=#{q.keyword} OR u.phone=#{q.keyword} OR INSTR(u.nick_name,#{q.keyword})>0)
+        </if>
+        <if test="q.status != null">AND IF(u.banned, 'BANNED','ACTIVE')=#{q.status}</if>
+        ORDER BY u.id DESC
+    </select>
+
+    <sql id="periodState">
+        CASE WHEN o.status='REFUNDED' THEN 'REFUNDED' WHEN p.end_time &lt;= UTC_TIMESTAMP(3) THEN 'EXPIRED'
+             WHEN p.activated_at IS NULL OR p.start_time > UTC_TIMESTAMP(3) THEN 'SCHEDULED' ELSE 'ACTIVE' END
+    </sql>
+    <select id="members" resultType="map">
+        SELECT <include refid="owner"/>, CAST(p.order_id AS CHAR) AS orderId,
+               m.name AS plan, <include refid="periodState"/> AS state,
+               DATE_FORMAT(p.start_time,'%Y-%m-%dT%H:%i:%s.%fZ') AS startsAt,
+               DATE_FORMAT(p.end_time,'%Y-%m-%dT%H:%i:%s.%fZ') AS expiresAt
+        FROM tb_membership_period p JOIN tb_user u ON p.user_id=u.id
+        JOIN tb_recharge_order o ON o.id=p.order_id AND o.user_id=p.user_id
+        JOIN tb_membership_plan m ON m.plan_code=p.plan_code
+        WHERE 1=1 <include refid="userFilter"/>
+        <if test="q.keyword != null">AND (CAST(p.order_id AS CHAR)=#{q.keyword} OR INSTR(u.nick_name,#{q.keyword})>0)</if>
+        <if test="q.status != null">AND <include refid="periodState"/>=#{q.status}</if>
+        ORDER BY p.end_time DESC, p.order_id DESC
+    </select>
+
+    <select id="orders" resultType="map">
+        SELECT <include refid="owner"/>, CAST(o.id AS CHAR) AS orderId, o.title, o.status AS state,
+               o.type AS kind, o.amount_fen AS amountFen, o.points,
+               DATE_FORMAT(o.create_time,'%Y-%m-%dT%H:%i:%s.%fZ') AS created,
+               DATE_FORMAT(o.pay_deadline,'%Y-%m-%dT%H:%i:%s.%fZ') AS deadline,
+               DATE_FORMAT(o.paid_at,'%Y-%m-%dT%H:%i:%s.%fZ') AS paidAt,
+               DATE_FORMAT(o.refunded_at,'%Y-%m-%dT%H:%i:%s.%fZ') AS refundedAt
+        FROM tb_recharge_order o JOIN tb_user u ON o.user_id=u.id
+        WHERE 1=1 <include refid="userFilter"/>
+        <if test="q.keyword != null">AND (CAST(o.id AS CHAR)=#{q.keyword} OR INSTR(o.title,#{q.keyword})>0)</if>
+        <if test="q.status != null">AND o.status=#{q.status}</if>
+        ORDER BY o.create_time DESC, o.id DESC
+    </select>
+
+    <select id="ledger" resultType="map">
+        SELECT <include refid="owner"/>, CAST(l.id AS CHAR) AS ledgerId, CAST(l.biz_id AS CHAR) AS bizId,
+               l.type, l.available_delta AS delta, l.frozen_delta AS frozenDelta,
+               l.available_after AS available, l.frozen_after AS frozen, a.detail,
+               DATE_FORMAT(l.create_time,'%Y-%m-%dT%H:%i:%s.%fZ') AS created
+        FROM tb_credit_ledger l JOIN tb_user u ON l.user_id=u.id
+        LEFT JOIN tb_admin_log a ON l.type=10 AND l.biz_id=a.id
+        WHERE 1=1 <include refid="userFilter"/>
+        <if test="q.keyword != null">AND (CAST(l.id AS CHAR)=#{q.keyword} OR CAST(l.biz_id AS CHAR)=#{q.keyword})</if>
+        <if test="q.status != null">AND CAST(l.type AS CHAR)=#{q.status}</if>
+        ORDER BY l.create_time DESC, l.id DESC
+    </select>
+
+    <select id="tasks" resultType="map">
+        SELECT <include refid="owner"/>, CAST(t.id AS CHAR) AS taskId, t.status AS state, t.model_code AS model,
+               t.prompt, t.quality, t.aspect_ratio AS ratio, t.image_count AS requested,
+               (SELECT COUNT(*) FROM tb_image_file f WHERE f.task_id=t.id) AS outputs,
+               t.cost_points AS quoted, t.failure_reason AS failure,
+               DATE_FORMAT(t.create_time,'%Y-%m-%dT%H:%i:%s.%fZ') AS created,
+               DATE_FORMAT(t.finish_time,'%Y-%m-%dT%H:%i:%s.%fZ') AS finished
+        FROM tb_image_task t JOIN tb_user u ON t.user_id=u.id
+        WHERE 1=1 <include refid="userFilter"/>
+        <if test="q.keyword != null">AND (CAST(t.id AS CHAR)=#{q.keyword} OR INSTR(t.prompt,#{q.keyword})>0)</if>
+        <choose>
+            <when test="q.status == 'FAILED'">AND t.status IN (3,4)</when>
+            <when test="q.status == 'RUNNING'">AND t.status IN (0,1,5)</when>
+            <when test="q.status != null">AND CAST(t.status AS CHAR)=#{q.status}</when>
+        </choose>
+        ORDER BY t.create_time DESC,t.id DESC
+    </select>
+
+    <sql id="reviewState">
+        CASE WHEN p.submitted_task_id IS NULL THEN 'JOINED' ELSE COALESCE(p.review_status,'AUTO') END
+    </sql>
+    <select id="submissions" resultType="map">
+        SELECT <include refid="owner"/>, CAST(a.id AS CHAR) AS activityId, a.title,
+               CAST(p.submitted_image_id AS CHAR) AS assetId, p.submission_version AS version,
+               <include refid="reviewState"/> AS state, p.review_note AS note,
+               DATE_FORMAT(p.joined_at,'%Y-%m-%dT%H:%i:%s.%fZ') AS joinedAt,
+               DATE_FORMAT(p.submitted_at,'%Y-%m-%dT%H:%i:%s.%fZ') AS submittedAt,
+               (SELECT c.status FROM tb_credit_claim c WHERE c.activity_id=a.id AND c.user_id=u.id
+                ORDER BY c.id DESC LIMIT 1) AS claimStatus
+        FROM tb_credit_activity_participation p JOIN tb_user u ON p.user_id=u.id
+        JOIN tb_credit_activity a ON a.id=p.activity_id
+        WHERE 1=1 <include refid="userFilter"/>
+        <if test="q.activityId != null">AND a.id=#{q.activityId}</if>
+        <if test="q.keyword != null">AND (INSTR(a.title,#{q.keyword})>0 OR INSTR(u.nick_name,#{q.keyword})>0)</if>
+        <if test="q.status != null">AND <include refid="reviewState"/>=#{q.status}</if>
+        ORDER BY COALESCE(p.submitted_at,p.joined_at) DESC, p.activity_id, p.user_id
+    </select>
+
+    <select id="submittedImage" resultType="com.aicreationcredits.entity.ImageFile">
+        SELECT f.id, f.object_key, f.user_id, f.task_id, f.create_time
+        FROM tb_credit_activity_participation p
+        JOIN tb_image_file f ON f.id=p.submitted_image_id AND f.user_id=p.user_id AND f.task_id=p.submitted_task_id
+        WHERE p.activity_id=#{activityId} AND p.user_id=#{userId} AND p.submission_version=#{version} AND f.purged=0
+    </select>
+
+    <update id="review">
+        UPDATE tb_credit_activity_participation
+        SET review_status=#{status},review_note=#{note},reviewed_at=UTC_TIMESTAMP(3)
+        WHERE activity_id=#{activityId} AND user_id=#{userId} AND review_status='PENDING'
+          AND submission_version=#{version} AND submitted_image_id IS NOT NULL
+    </update>
+
+    <select id="logs" resultType="map">
+        SELECT CAST(id AS CHAR) AS id, actor, action, target, detail,
+               DATE_FORMAT(create_time,'%Y-%m-%dT%H:%i:%s.%fZ') AS created
+        FROM tb_admin_log
+        <if test="q.keyword != null">
+            WHERE INSTR(action,#{q.keyword})>0 OR INSTR(target,#{q.keyword})>0 OR INSTR(detail,#{q.keyword})>0
+        </if>
+        ORDER BY id DESC
+    </select>
+</mapper>

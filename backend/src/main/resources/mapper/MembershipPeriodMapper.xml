@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+
+<mapper namespace="com.aicreationcredits.mapper.MembershipPeriodMapper">
+
+    <select id="plans" resultType="com.aicreationcredits.vo.MembershipPlanVO">
+        SELECT plan_code AS planCode, name, monthly_fee_fen AS monthlyFeeFen, gift_points AS giftPoints, enabled
+        FROM tb_membership_plan
+        ORDER BY CASE plan_code WHEN 'light' THEN 1 WHEN 'creator' THEN 2 ELSE 3 END
+        <if test="lock">FOR UPDATE</if>
+    </select>
+
+    <update id="updatePlan">
+        UPDATE tb_membership_plan SET name=#{name}, monthly_fee_fen=#{monthlyFeeFen}, gift_points=#{giftPoints},
+            enabled=#{enabled} WHERE plan_code=#{planCode}
+    </update>
+
+    <select id="findDuePeriods" resultType="com.aicreationcredits.entity.MembershipPeriod">
+        SELECT p.order_id, p.user_id
+        FROM tb_membership_period p
+        JOIN tb_recharge_order o ON o.id = p.order_id AND o.user_id = p.user_id
+        WHERE p.activated_at IS NULL AND p.start_time &lt;= #{now}
+          AND o.status = 'PAID' AND o.type = 'MEMBERSHIP'
+        ORDER BY p.start_time, p.order_id LIMIT 100
+    </select>
+
+    <select id="queryPaidPeriods"
+            resultType="com.aicreationcredits.entity.MembershipPeriod">
+
+        SELECT
+        p.order_id,
+        p.plan_code,
+        p.start_time,
+        p.end_time,
+        p.activated_at
+        FROM tb_membership_period p
+        INNER JOIN tb_recharge_order o
+        ON p.order_id = o.id
+        AND p.user_id = o.user_id
+        WHERE p.user_id = #{userId}
+        AND o.type = 'MEMBERSHIP'
+        AND o.status = 'PAID'
+        AND p.end_time > #{now}
+        ORDER BY p.start_time ASC, p.order_id ASC
+
+    </select>
+
+</mapper>

@@ -1,0 +1,234 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+
+<mapper namespace="com.aicreationcredits.mapper.ImageFileMapper">
+
+    <select id="findAvailable" resultType="com.aicreationcredits.entity.ImageFile">
+        SELECT f.* FROM tb_image_file f
+        LEFT JOIN tb_image_task t ON t.id = f.task_id AND t.user_id = f.user_id
+        WHERE f.user_id = #{userId} AND f.purged = 0 AND f.id IN
+        <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+          AND (f.expires_at IS NULL OR f.expires_at > UTC_TIMESTAMP(3))
+          AND (f.task_id IS NULL OR (t.status IN (2, 6) AND t.deleted = 0))
+        ORDER BY f.id
+        <if test="lock">FOR UPDATE</if>
+    </select>
+
+    <select id="findOutputs" resultType="com.aicreationcredits.entity.ImageFile">
+        SELECT * FROM tb_image_file
+        WHERE user_id = #{userId} AND task_id IN
+        <foreach collection="taskIds" item="id" open="(" close=")" separator=",">#{id}</foreach>
+        ORDER BY task_id, output_no
+    </select>
+
+    <select id="findReferences" resultType="com.aicreationcredits.entity.ImageFile">
+        SELECT f.* FROM tb_image_task_reference r
+        JOIN tb_image_file f ON f.id = r.file_id AND f.user_id = #{userId}
+        WHERE r.task_id = #{taskId}
+        ORDER BY r.reference_no
+    </select>
+
+    <insert id="insertReferences">
+        INSERT INTO tb_image_task_reference (task_id, reference_no, file_id) VALUES
+        <foreach collection="ids" item="id" index="index" separator=",">
+            (#{taskId}, #{index} + 1, #{id})
+        </foreach>
+    </insert>
+
+    <update id="retainUploads">
+        UPDATE tb_image_file SET expires_at = NULL
+        WHERE user_id = #{userId} AND task_id IS NULL AND id IN
+        <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+    </update>
+
+    <sql id="expired">
+        task_id IS NULL AND expires_at &lt;= UTC_TIMESTAMP(3)
+        AND NOT EXISTS (SELECT 1 FROM tb_image_task_reference r WHERE r.file_id = f.id)
+    </sql>
+
+    <select id="findExpired" resultType="java.lang.Long">
+        SELECT id FROM tb_image_file f WHERE <include refid="expired"/>
+        ORDER BY expires_at, id LIMIT 50
+    </select>
+
+    <select id="lockExpired" resultType="com.aicreationcredits.entity.ImageFile">
+        SELECT * FROM tb_image_file f WHERE id = #{id} AND <include refid="expired"/> FOR UPDATE
+    </select>
+
+    <sql id="library">
+        FROM tb_image_file f
+        JOIN tb_image_task t ON t.id = f.task_id AND t.user_id = f.user_id
+        JOIN tb_project p ON p.id = t.project_id AND p.user_id = f.user_id
+        WHERE f.user_id = #{userId} AND t.status IN (2, 6) AND t.deleted = 0 AND f.purged = 0
+    </sql>
+
+    <sql id="activeLinks">
+        SELECT 1 FROM tb_project_asset a JOIN tb_project dest ON dest.id = a.project_id
+        WHERE a.asset_id = f.id AND dest.user_id = f.user_id AND dest.trashed = 0
+    </sql>
+
+    <sql id="visibleInAnyProject">
+        AND (p.trashed = 0 OR EXISTS (<include refid="activeLinks"/>))
+    </sql>
+
+    <select id="projectCovers" resultType="com.aicreationcredits.vo.ProjectCoverVO">
+        WITH originals AS (
+            SELECT f.id, f.create_time, t.project_id, p.trashed
+            <include refid="library"/> AND f.trashed = 0
+        ), works AS (
+            SELECT id, create_time, project_id FROM originals WHERE trashed = 0
+            UNION
+            SELECT o.id, o.create_time, a.project_id
+            FROM originals o JOIN tb_project_asset a ON a.asset_id = o.id
+            JOIN tb_project dest ON dest.id = a.project_id AND dest.user_id = #{userId} AND dest.trashed = 0
+        )
+        SELECT CAST(project_id AS CHAR) AS projectId, CAST(id AS CHAR) AS assetId, total AS count
+        FROM (SELECT project_id, id, COUNT(*) OVER (PARTITION BY project_id) AS total,
+              ROW_NUMBER() OVER (PARTITION BY project_id ORDER BY create_time DESC, id DESC) AS pos FROM works) covers
+        WHERE pos = 1
+    </select>
+
+    <sql id="assetIds">
+        <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+    </sql>
+
+    <select id="batchOutputs" resultType="com.aicreationcredits.entity.ImageFile">
+        SELECT f.* <include refid="library"/>
+        <include refid="visibleInAnyProject"/>
+          AND f.trashed = #{trashed} AND f.id IN <include refid="assetIds"/>
+        ORDER BY f.id
+        <if test="lock">FOR UPDATE</if>
+    </select>
+
+    <select id="hasPublishedOutput" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1 FROM tb_post_image i JOIN tb_post p ON p.id = i.post_id
+            WHERE i.asset_id IN <include refid="assetIds"/> AND p.deleted = 0
+        )
+    </select>
+
+    <select id="hasProtectedOutput" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1 FROM tb_image_task_reference WHERE file_id IN <include refid="assetIds"/>
+        ) OR EXISTS (
+            SELECT 1 FROM tb_credit_activity_participation
+            WHERE COALESCE(submitted_image_id, submitted_task_id) IN <include refid="assetIds"/>
+        )
+    </select>
+
+    <delete id="unlinkAssets">
+        DELETE FROM tb_project_asset WHERE asset_id IN <include refid="assetIds"/>
+    </delete>
+
+    <select id="findPurges" resultType="com.aicreationcredits.entity.ImageFile">
+        SELECT id, object_key FROM tb_image_file
+        WHERE purged = 1 AND purge_due &lt;= UTC_TIMESTAMP(3) ORDER BY purge_due, id LIMIT 50
+    </select>
+
+    <update id="finishPurge">
+        UPDATE tb_image_file
+        SET purge_due = IF(#{deleted}, NULL, TIMESTAMPADD(MINUTE, 1, UTC_TIMESTAMP(3)))
+        WHERE id = #{id} AND purged = 1 AND purge_due IS NOT NULL
+    </update>
+
+    <!-- 公开作品只有一份收藏状态，个人资产与首页都读取同一条记录。 -->
+    <sql id="favorite">
+        CASE WHEN f.content_id IS NULL OR f.trashed = 1 THEN f.favorite WHEN EXISTS (
+            SELECT 1 FROM tb_content_reaction r
+            WHERE r.content_id = f.content_id AND r.user_id = f.user_id AND r.kind = 'SAVE'
+        ) THEN 1 ELSE 0 END
+    </sql>
+
+    <insert id="savePublished">
+        INSERT INTO tb_content_reaction(content_id, user_id, kind)
+        SELECT f.content_id, f.user_id, 'SAVE' FROM tb_image_file f
+        WHERE f.user_id = #{userId} AND f.content_id IS NOT NULL AND f.id IN <include refid="assetIds"/>
+        <if test="restore">AND f.favorite = 1</if>
+        ON DUPLICATE KEY UPDATE kind = tb_content_reaction.kind
+    </insert>
+
+    <delete id="unsavePublished">
+        DELETE r FROM tb_content_reaction r JOIN tb_image_file f
+        ON f.content_id = r.content_id AND f.user_id = r.user_id
+        WHERE f.user_id = #{userId} AND r.kind = 'SAVE' AND f.id IN <include refid="assetIds"/>
+    </delete>
+
+    <update id="updateLibrary">
+        UPDATE tb_image_file f
+        <choose>
+            <when test="action == 'FAVORITE'">SET favorite_at = COALESCE(favorite_at, UTC_TIMESTAMP(3)), favorite = 1</when>
+            <when test="action == 'UNFAVORITE'">SET favorite_at = NULL, favorite = 0</when>
+            <when test="action == 'TRASH'">SET favorite = <include refid="favorite"/>, trashed = 1</when>
+            <when test="action == 'PURGE'">SET purged = 1, favorite = 0, category = NULL, purge_due = UTC_TIMESTAMP(3)</when>
+            <when test="action == 'RESTORE'">SET trashed = 0</when>
+            <when test="action == 'CATEGORY'">SET category = #{category}</when>
+        </choose>
+        WHERE user_id = #{userId} AND id IN <include refid="assetIds"/>
+    </update>
+
+    <insert id="addToProject">
+        INSERT INTO tb_project_asset (project_id, asset_id)
+        SELECT #{projectId}, f.id FROM tb_image_file f JOIN tb_image_task t ON f.task_id = t.id
+        WHERE f.id IN <include refid="assetIds"/> AND t.project_id != #{projectId}
+        ON DUPLICATE KEY UPDATE asset_id = tb_project_asset.asset_id
+    </insert>
+
+    <delete id="removeFromProject">
+        DELETE FROM tb_project_asset WHERE project_id = #{projectId} AND asset_id IN <include refid="assetIds"/>
+    </delete>
+
+    <sql id="category">
+        COALESCE(f.category, CASE
+            WHEN t.prompt REGEXP '人像|肖像|女孩|少年|人物|少女|男孩|写真|模特' THEN '人像写真'
+            WHEN t.prompt REGEXP '花|植物|树叶|枝条|绿植' THEN '花卉植物'
+            WHEN t.prompt REGEXP '建筑|室内|古镇|庭院|房屋|楼阁' THEN '建筑空间'
+            WHEN t.prompt REGEXP '城市|都市|街道|人文|街头' THEN '城市人文'
+            WHEN t.prompt REGEXP '雪|山|海|河|湖|森林|风景|草原|自然' THEN '风景自然'
+            WHEN t.prompt REGEXP '光|影|日落|夕阳|夜色' THEN '光影氛围'
+            ELSE '艺术创意' END)
+    </sql>
+
+    <select id="queryAssets" resultType="com.aicreationcredits.vo.AssetVO">
+        SELECT CAST(f.id AS CHAR) AS assetId, CAST(f.task_id AS CHAR) AS taskId, f.output_no,
+               COALESCE(f.title, t.title) AS title, CAST(f.content_id AS CHAR) AS contentId,
+               (SELECT GROUP_CONCAT(a.project_id ORDER BY a.project_id)
+                  FROM tb_project_asset a JOIN tb_project dest ON dest.id = a.project_id
+                 WHERE a.asset_id = f.id AND dest.user_id = f.user_id AND dest.trashed = 0) AS extraProjectIds,
+               DATE_FORMAT(f.favorite_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS favoriteAt,
+               <include refid="favorite"/> AS favorite, <include refid="category"/> AS category,
+               CAST(t.project_id AS CHAR) AS projectId, t.prompt, t.model_code, t.quality, t.aspect_ratio,
+               DATE_FORMAT(f.create_time, '%Y-%m-%dT%H:%i:%s.%fZ') AS createTime,
+               CONCAT('/api/assets/', f.id, '/image') AS imageUrl
+        <include refid="library"/>
+          AND f.trashed = #{query.trashed}
+        <if test="query.favorite">AND <include refid="favorite"/> = 1</if>
+        <if test="query.category != null">AND <include refid="category"/> = #{query.category}</if>
+        <choose>
+            <when test="query.projectId != null">
+                AND ((p.trashed = 0 AND t.project_id = CAST(#{query.projectId} AS UNSIGNED)) OR EXISTS (
+                    <include refid="activeLinks"/> AND a.project_id = CAST(#{query.projectId} AS UNSIGNED)))
+            </when>
+            <otherwise><include refid="visibleInAnyProject"/></otherwise>
+        </choose>
+        <foreach collection="query.searchTerms()" item="term">
+            AND (INSTR(t.prompt, #{term}) > 0 OR INSTR(COALESCE(f.title, t.title), #{term}) > 0
+                <if test="query.sort == 'recommended'">OR INSTR(<include refid="category"/>, #{term}) > 0</if>
+                OR (p.trashed = 0 AND INSTR(p.name, #{term}) > 0)
+                OR EXISTS (<include refid="activeLinks"/> AND INSTR(dest.name, #{term}) > 0))
+        </foreach>
+        <!-- 按北京时间筛选自然日，转换为 UTC 后取左闭右开区间。 -->
+        <if test="query.from != null">
+            AND f.create_time >= CONVERT_TZ(#{query.from}, '+08:00', '+00:00')
+        </if>
+        <if test="query.to != null">
+            AND f.create_time &lt; CONVERT_TZ(DATE_ADD(#{query.to}, INTERVAL 1 DAY), '+08:00', '+00:00')
+        </if>
+        <choose>
+            <when test="query.sort == 'recommended'">ORDER BY <include refid="favorite"/> DESC, f.create_time DESC, f.id DESC</when>
+            <when test="query.sort == 'asc'">ORDER BY f.create_time ASC, f.id ASC</when>
+            <otherwise>ORDER BY f.create_time DESC, f.id DESC</otherwise>
+        </choose>
+    </select>
+
+</mapper>

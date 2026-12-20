@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self' blob: data:; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>首页</title>
+    <link rel="icon" type="image/svg+xml" href="logo.svg" />
+    <link rel="stylesheet" href="styles/home.css" />
+
+    <link rel="stylesheet" href="styles/cards.css" />
+    <link rel="stylesheet" href="styles/discover.css" />
+    <script src="scripts/entry.js"></script>
+    <script type="module" src="scripts/home.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="find">
+        <input
+          type="search"
+          id="search" maxlength="80" autocomplete="off"
+          placeholder="搜索作品、用户和提示词"
+          aria-label="搜索作品、用户和提示词"
+        /><b role="button" tabindex="0" aria-label="搜索"
+          ><svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.85"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <circle cx="10.6" cy="10.6" r="7.2" />
+            <path d="m16 16 4.7 4.7" /></svg
+        ></b>
+        <aside id="suggestions" hidden></aside>
+      </div>
+      <div class="credit vA">
+        <span class="balance"><strong></strong><span>点</span></span
+        ><span class="topup">充值</span>
+      </div>
+    </header>
+    <nav id="channels" class="community-tabs" aria-label="内容切换"></nav>
+    <div class="topics" aria-label="作品分类"></div>
+    <div id="creators" aria-label="我关注的作者" hidden></div>
+    <main aria-label="作品列表"></main>
+    <button id="moreResults" hidden>加载更多</button>
+    <dialog id="work" aria-labelledby="worktitle">
+      <button class="dismiss floating" aria-label="关闭作品">
+        <svg
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M5.6 5.6 18.4 18.4M18.4 5.6 5.6 18.4" />
+        </svg>
+      </button>
+      <button class="prev floating" aria-label="上一件作品">
+        <svg
+          width="25"
+          height="25"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2.1"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M15 5l-7 7 7 7" />
+        </svg>
+      </button>
+      <button class="next floating" aria-label="下一件作品">
+        <svg
+          width="25"
+          height="25"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2.1"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="m9 5 7 7-7 7" />
+        </svg>
+      </button>
+      <div class="paper">
+        <div class="slideshow">
+        <button class="picture" aria-label="查看完整图片" title="查看完整图片">
+          <img id="photo" alt="" /><span class="fit"
+            ><svg
+              width="19"
+              height="19"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path
+                d="M8.5 3.3H4.6c-.72 0-1.3.58-1.3 1.3v3.9m12.2-5.2h3.9c.72 0 1.3.58 1.3 1.3v3.9M8.5 20.7H4.6c-.72 0-1.3-.58-1.3-1.3v-3.9m12.2 5.2h3.9c.72 0 1.3-.58 1.3-1.3v-3.9"
+              /></svg
+          ></span>
+        </button>
+          <div id="slides" hidden></div>
+          <span id="pageIndex" hidden></span>
+          <button id="lastPhoto" class="photo-step" aria-label="上一张图片" hidden></button>
+          <button id="nextPhoto" class="photo-step" aria-label="下一张图片" hidden></button>
+        </div>
+        <div class="column">
+          <div class="creator">
+            <button id="authorLink"><img id="authorPic" alt="" /><span id="authorName"></span></button>
+            <div id="followSlot"></div>
+            <button id="more" aria-label="更多操作" aria-expanded="false">
+              <svg
+                width="23"
+                height="23"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <circle cx="4.8" cy="12" r="1.5" fill="currentColor" stroke="none" />
+                <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none" />
+                <circle cx="19.2" cy="12" r="1.5" fill="currentColor" stroke="none" />
+              </svg>
+            </button>
+            <div id="menu" hidden>
+              <div id="workMenu"></div>
+              <button id="fitPic">查看完整图片</button><button id="backToOriginal">还原创作设置</button
+              ><button id="returnHome">回到首页</button>
+            </div>
+          </div>
+          <div class="reading">
+            <div class="note">
+              <h1 id="worktitle"></h1>
+              <p id="description"></p>
+              <p id="topics"></p>
+              <div class="detailsbar">
+                <time></time>
+                <div>
+                  <button id="applause" aria-label="喜欢" aria-pressed="false">
+                    <svg
+                      width="23"
+                      height="23"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.85"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    >
+                      <path
+                        d="M12 20.33C9.6 18.77 2.64 14.45 2.64 8.93a5.26 5.26 0 0 1 9.36-3.2 5.26 5.26 0 0 1 9.36 3.2c0 5.52-6.94 9.84-9.36 11.4Z"
+                      /></svg
+                    ><span></span>
+                  </button>
+                  <button id="save" aria-label="收藏" aria-pressed="false">
+                    <svg
+                      width="23"
+                      height="23"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.8"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    >
+                      <path
+                        d="M11.1 3.4c.4-.85 1.4-.85 1.8 0l2.35 4.75a1.3 1.3 0 0 0 .97.7l5.22.76c.9.13 1.22 1.1.57 1.74l-3.8 3.7a1.3 1.3 0 0 0-.37 1.14l.9 5.18c.15.91-.67 1.47-1.47 1.05l-4.7-2.45a1.24 1.24 0 0 0-1.14 0l-4.7 2.45c-.8.42-1.62-.14-1.47-1.05l.9-5.18a1.3 1.3 0 0 0-.37-1.14L1.99 11.35c-.65-.64-.33-1.61.57-1.74l5.22-.76a1.3 1.3 0 0 0 .97-.7Z"
+                        transform="translate(.7 .3) scale(.94)"
+                      /></svg
+                    ><span aria-live="polite">收藏</span>
+                  </button>
+                  <button id="shareWork" aria-label="分享作品"></button>
+                  <a id="download" title="下载图片" aria-label="下载图片" download
+                    ><svg
+                      width="22"
+                      height="22"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="1.85"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                    >
+                      <path
+                        d="M12 3v12m-5-5 5 5 5-5M3.5 15.8v2.5a2.1 2.1 0 0 0 2.1 2.1h12.8a2.1 2.1 0 0 0 2.1-2.1v-2.5"
+                      /></svg
+                  ></a>
+                </div>
+              </div>
+            </div>
+            <div class="write">
+              <div class="subhead">
+                <label for="words">提示词</label
+                ><span id="remixes"></span><button id="copy">
+                  <svg
+                    width="16"
+                    height="16"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.8"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  >
+                    <rect x="8.2" y="8.2" width="12.8" height="12.8" rx="3" />
+                    <path d="M15.8 5.4A3 3 0 0 0 12.8 3H6a3 3 0 0 0-3 3v6.8a3 3 0 0 0 2.4 3" />
+                  </svg>
+                  复制
+                </button>
+              </div>
+              <div class="textwrap">
+                <textarea
+                  id="words"
+                  maxlength="500"
+                  rows="5"
+                  spellcheck="false"
+                  placeholder="描述你想生成的画面"
+                ></textarea>
+                <div class="count"><button id="restore" hidden>还原</button><span id="length"></span></div>
+              </div>
+              <div class="subhead refheading">参考图 <span id="refcount"></span></div>
+              <div id="refs"></div>
+              <input type="file" id="import" accept="image/png,image/webp,image/jpeg" multiple hidden />
+            </div>
+          </div>
+          <div class="dock">
+            <button id="toggle" aria-expanded="false" aria-controls="settings">
+              <svg
+                width="19"
+                height="19"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M2.8 7h4m5 0h9.4M2.8 17h9.4m5 0h4" />
+                <circle cx="9.3" cy="7" r="2.5" />
+                <circle cx="14.7" cy="17" r="2.5" /></svg
+              ><span id="compact"></span
+              ><svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="m6.5 9.3 5.5 5.5 5.5-5.5" />
+              </svg>
+            </button>
+            <div id="settings" hidden>
+              <div class="fields">
+                <label
+                  >模型<select id="model">
+                    <option>Mini</option>
+                    <option selected>Normal</option>
+                    <option>High</option>
+                    <option>Max</option>
+                  </select></label
+                >
+                <label
+                  >画面比例<select id="ratio">
+                    <option>1:1</option>
+                    <option>3:4</option>
+                    <option>4:3</option>
+                    <option>16:9</option>
+                    <option>9:16</option>
+                    <option>3:2</option>
+                    <option>2:3</option>
+                    <option>21:9</option>
+                  </select></label
+                >
+                <label
+                  >画质<select id="quality">
+                    <option>1K</option>
+                    <option>2K</option>
+                  </select></label
+                >
+                <label
+                  >生成张数<select id="amount">
+                    <option>1 张</option>
+                    <option>2 张</option>
+                    <option>3 张</option>
+                    <option>4 张</option>
+                  </select></label
+                >
+              </div>
+            </div>
+            <div class="generate">
+              <div class="cost">预计消耗 <b id="total"></b> 点</div>
+              <button id="create">生成同款</button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div role="status" id="notice" hidden></div>
+    </dialog>
+  </body>
+</html>

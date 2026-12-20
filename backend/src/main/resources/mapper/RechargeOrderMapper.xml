@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.aicreationcredits.mapper.RechargeOrderMapper">
+    <select id="queryOrders" resultType="com.aicreationcredits.entity.RechargeOrder">
+        SELECT o.*, p.start_time AS scheduled_at, CASE WHEN o.upgrade_period_id IS NULL THEN p.activated_at
+                         ELSE o.paid_at END AS activated_at
+        FROM tb_recharge_order o
+        LEFT JOIN tb_membership_period p ON p.order_id = o.id AND p.user_id = o.user_id
+        WHERE o.user_id = #{userId}
+        <if test="id != null">AND o.id = #{id}</if>
+        <if test="type != null">AND o.type = #{type}</if>
+        <if test="status != null">AND o.status = #{status}</if>
+        ORDER BY o.create_time DESC, o.id DESC
+    </select>
+</mapper>
