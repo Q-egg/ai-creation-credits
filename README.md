@@ -1,128 +1,151 @@
-# 造相
+<p align="center">
+  <img src="frontend/html/ai-creation-credits/logo.svg" width="68" height="68" alt="造相">
+</p>
 
-造相是一个 **AI 图像创作社区**。创作者用文字和参考图生成图片，在项目里比较不同版本，再挑出喜欢的几张发布。遇到开放「生成同款」的作品，读者也能用原图和作者分享的提示词，创作自己的版本。
+<h1 align="center">造相</h1>
 
-[![从「雨后的江南，一把红伞」到水乡插画，再到个人资产库](docs/images/creation-flow.webp)](docs/zaoxiang-demo.mp4)
+<p align="center">
+  <strong>可自部署的 AI 图像创作社区</strong><br>
+  用文字和参考图创作，按实际出图张数结算。
+</p>
 
-[▶ 观看创作演示 · 27.6 秒](docs/zaoxiang-demo.mp4) · [技术实现](#技术实现) · [本地体验](#本地体验) · [接入真实生图](#接入真实生图) · [运行测试](#运行测试)
+<p align="center">
+  <a href="docs/zaoxiang-demo.mp4"><strong>▶ 28 秒演示</strong></a> ·
+  <a href="#技术难点">技术难点</a> ·
+  <a href="#实测结果">实测结果</a> ·
+  <a href="#本地体验">本地体验</a>
+</p>
 
-## 从一张图到一组作品
+[![造相创作流程：输入「雨后的江南，一把红伞」，生成水乡插画，存入个人资产库](docs/images/creation-flow.webp)](docs/zaoxiang-demo.mp4)
 
-「雨后的江南，一把红伞。」假如第一张图里的水巷和石桥正合心意，唯独红伞太远，创作者可以把这张图当作参考，再补一句「让撑伞的人走到桥头，靠近镜头」。
+## 项目亮点
 
-每次尝试都有生成记录，成图自动存进「我的资产」。远处的水巷和桥头的近景可以放进同一篇作品。作者能为每张图单独写下愿意公开的提示词，也能把整篇作品设为仅好友可见。读者可以收藏作品，或通过私信分享给朋友。
+**一篇作品里的每张图，都可以成为下一次创作的起点。** 读者选中喜欢的那张，就能用它和对应的公开提示词「生成同款」。作者可以看到每张图被用来创作了多少次。
 
-创作者通过签到、主题投稿和限时抢点获得**创作点数**。生成前可以看到这组图的报价，生成后只为实际收到的图片付费。比如申请了两张，最终只收到一张，另一张的点数就会退回账户。
+新建作品时，编辑器默认带入原提示词，并开启「公开提示词」和「允许生成同款」。作者可以逐张改写发布提示词，也可以关闭公开。修改发布文案不会改动原来的生成记录。
 
-## 技术实现
+- **多图创作**　最多上传 3 张参考图，一次生成 1 至 4 张。按项目回看历史版本，沿用参数再次创作。
+- **按图结算**　提交前查看报价。只生成部分图片时，剩余点数自动退回，缺少的图片可单独补齐。
+- **作品社区**　一篇作品最多发布 10 张图，可设为好友可见。支持草稿、收藏、关注和私信分享。
+- **限时抢点**　签到、主题投稿和限时秒杀都能获得创作点数。每场限领一次，到账后可查流水。
 
-前端使用原生 HTML、CSS 和 JavaScript 模块。[Nginx](frontend/conf/nginx.conf) 提供静态页面，去掉请求路径中的 `/api` 前缀后将请求转发给 Spring Boot。后端通过 MyBatis-Plus 将任务、作品和点数流水写入 MySQL，使用 Redis 协调并发请求，通过 RabbitMQ 异步处理生图和奖励发放。
+## 技术难点
 
-### 生图任务与点数结算
+### 单图故障恢复
 
-模型生成图片后，服务还要把每张图保存到对象存储。如果一组图中只有一张转存失败，后台会保留已存好的图片，继续转存缺少的那张。恢复期间不会再次向模型提交付费请求。超过恢复期限后，系统按已经保存的图片结算。
+一次生成 4 张图，第 3 张上传超时。模型已经完成生成，存储服务可能也写好了文件，只是响应没能送达。重新生图可能产生第二笔费用，直接重传又可能覆盖已经写好的图片。
 
-以一笔不带参考图、每张 30 点的双图任务为例，提交时先冻结 60 点。
+造相在上传前记录每张图的对象键、来源和内容摘要。即使工作进程退出，其他实例也能在租约到期后接手，跳过已保存的图片，单独核对第 3 张。
 
-| 任务结果 | 实际扣除 | 退回可用余额 |
-| --- | ---: | ---: |
-| 生成 2 张 | 60 点 | 0 点 |
-| 只生成 1 张 | 30 点 | 30 点 |
-| 未出图或排队时取消 | 0 点 | 60 点 |
+```mermaid
+flowchart LR
+    A{"核对 OSS 对象"} -->|来源和摘要匹配| B["确认已保存"]
+    A -->|对象不存在| C["只重传这张图"]
+    A -->|无法确认| D["稍后复查"]
+```
 
-部分成功的任务可以单独补图。带参考图的任务只有在首次交付图片时才收取参考图费用，后续补图不会重复收取。
+**转存重试不会重新提交生图请求。** 恢复期结束时，系统在同一事务里登记成图、扣点并解冻余款。假设每张 30 点，未使用参考图，最终交付 3 张，就从冻结的 120 点中扣除 90 点，退回 30 点。
 
-### 热门活动与高并发秒杀
+[任务调度](backend/src/main/java/com/aicreationcredits/mq/ImageTaskSchedule.java) · [单图转存](backend/src/main/java/com/aicreationcredits/service/ImageTransferService.java) · [存储核验](backend/src/main/java/com/aicreationcredits/client/ImageTaskStorage.java) · [点数结算](backend/src/main/java/com/aicreationcredits/service/ImageTaskSettlement.java)
 
-限时抢点按场次开放，每人每场限领一次。页面显示「发放中」时，系统已预留名额，点数随后异步到账。这两个步骤之间，既要防止多人抢到最后一份，也要防止同一个人重复到账。
+### 并发询价与评分复用
 
-两组独立的本地并发测试分别核对了库存、领取单、账户余额和点数流水。
+创作者切换模型、画质或张数时，价格会变，提示词的复杂度却没变。造相把**评分和报价分开缓存**。同一用户可以在缓存有效期内复用同一段提示词的评分，每组生图参数仍有独立报价。
 
-- **64 人抢 1 份**，1 人到账 88 点，63 人收到售罄提示，剩余库存为 0。
-- **同一账号同时领取 40 次**，全部返回同一个领取编号，只记 1 条到账流水，库存从 8 份减到 7 份。
+难点在第一次询价。缓存还没写入时，100 个请求可能同时调用评分模型。造相在单个实例内让相同请求共享一个 `CompletableFuture`，跨实例用 Redisson 锁协调。拿到锁后再查一次 Redis，已有评分就直接复用。评分服务不可用时，系统按提示词长度估价，降级结果不会写入评分缓存。
 
-| 高并发下的难点 | 造相如何处理 |
+[评分合并](backend/src/main/java/com/aicreationcredits/service/PromptScores.java) · [报价计算](backend/src/main/java/com/aicreationcredits/service/ImagePricingService.java) · [模型调用预算](backend/src/main/java/com/aicreationcredits/service/ModelCalls.java)
+
+### 限时秒杀与幂等发放
+
+抢到名额后，页面先显示「发放中」。这时用户再点一次，会拿到同一个领取编号。即使 RabbitMQ 重复投递消息，消费者也只处理仍在等待发放的领取单。
+
+| 阶段 | 一致性保障 |
 | --- | --- |
-| 开场瞬间请求集中 | [入口限流](backend/src/main/java/com/aicreationcredits/config/TrafficProtection.java) 通过 Sentinel 为报名和领取分别设置请求速率和并发上限，查询结果不占用写入额度。 |
-| 多人争抢最后一份 | [Redis Lua](backend/src/main/resources/claim_credits.lua) 在一次原子操作中检查重复领取、场次时间和库存，预扣名额并写入待投递记录。缓存完整时，售罄请求直接返回。 |
-| 连点按钮或消息重复送达 | [领取服务](backend/src/main/java/com/aicreationcredits/service/impl/CreditsClaimServiceImpl.java) 复用已有领取单。消费 RabbitMQ 消息时，后端锁定账户，只处理待发放的领取单，在同一事务中[扣减库存](backend/src/main/resources/mapper/CreditClaimMapper.xml)、增加余额并写入流水。 |
-| 消息中断或发放失败 | [定时任务](backend/src/main/java/com/aicreationcredits/mq/CreditClaimTask.java) 补投超时记录，Redis 记录缺失时从 MySQL 恢复。确认发放失败后，[回补脚本](backend/src/main/resources/finish_credit_claim.lua) 只释放该笔领取占用的名额。 |
+| 预留名额 | [Redis Lua](backend/src/main/resources/claim_credits.lua) 原子检查重复领取、场次时间和库存，同时预扣名额、记录领取编号并写入待投递列表。 |
+| 异步到账 | [领取服务](backend/src/main/java/com/aicreationcredits/service/impl/CreditsClaimServiceImpl.java) 锁定账户并核对领取单状态，在一个 MySQL 事务里扣减库存、增加余额、写入流水。 |
+| 中途失败 | [定时任务](backend/src/main/java/com/aicreationcredits/mq/CreditClaimTask.java) 补投超时记录。确认发放失败后，[回补脚本](backend/src/main/resources/finish_credit_claim.lua) 只释放对应领取单占用的名额。 |
+
+### 推荐分页与实时权限
+
+[发现页](backend/src/main/java/com/aicreationcredits/service/community/Recommendations.java)按 5∶3∶2 混排兴趣推荐、热门作品和新作。Redis 只保存作品 ID 的顺序，快照有效期为 10 分钟。每次翻页时，系统都会[重新检查可见范围和屏蔽关系](backend/src/main/resources/mapper/FeedMapper.xml)。即使作者在两次翻页之间把作品改为私密，其他人也无法通过旧快照看到它。
+
+作品检索默认使用 MySQL，也可以接入 Elasticsearch。检索索引只收录公开作品的可搜索内容。
+
+## 实测结果
+
+以下为本机隔离环境的测试结果。评分和生图恢复使用两个后端实例，模型和对象存储由测试程序模拟。抢点使用单个后端实例，按领取单逐笔核对 MySQL 流水。
+
+| 测试场景 | 验证结果 |
+| --- | --- |
+| **故障恢复** · 写入失败、回执超时、消息重投、进程退出各 75 个任务 | **300 个任务交付 1,200 张图**，每个任务只提交一次、扣款一次 |
+| **并发询价** · 同一用户、同一提示词，100 个并发请求，缓存为空 | **100 份独立报价，1 次评分调用**。仅用缓存时为 100 次 |
+| **限时抢点** · 25 至 200 并发，24 个场次共 24 万次请求，每场 100 份 | **2,400 份奖励全部到账**，无超发、无重复入账 |
 
 <details>
-<summary>V1.6 单机压测 · 100 并发，10,000 次领取请求，P95 响应时间 19.5 ms</summary>
+<summary>测试环境、对照方法与统计口径</summary>
 
-每场限量 100 份，每份 50 点。用户提前报名，测试只计领取接口的响应时间，异步到账结果单独查库核对。
+测试在一台配备 Apple M5 和 16 GB 内存的 Mac 上完成，使用 JDK 21、MySQL 8.4、Redis 8 和 RabbitMQ 4。每种配置独立运行三轮。测试未测量真实云服务延迟、调用费用或线上吞吐量。
 
-| 并发数 | 请求总数 | 响应吞吐（QPS） | P95 响应时间 | 受理 | 限流 |
-| ---: | ---: | ---: | ---: | ---: | ---: |
-| 25 | 1,000 | 2,927.3 | 32.1 ms | 100 | 0 |
-| 50 | 2,000 | 6,127.5 | 22.9 ms | 100 | 0 |
-| 100 | 10,000 | 9,249.1 | 19.5 ms | 100 | 1,931 |
-
-每轮均有 **100 位用户到账，共 5,000 点，剩余库存为 0**。100 并发时，10,000 次请求中有 100 次受理、7,969 次售罄、1,931 次限流。三类响应都计入 QPS，实际发放量以到账流水为准。
-
-测试记录来自 2026-12-19，环境为 macOS arm64、JDK 21、MySQL 8.4、Redis 8 和 RabbitMQ 4。预热 300 次后直连单实例后端，包含登录校验，未经过 Nginx，未覆盖公网、多实例或持续负载。
+- **生图恢复**　每轮 100 个用户各提交一个四图任务，转存过程中实际终止一个 JVM。三轮共记录 300 次生成提交、1,200 次有效写入、300 笔扣款，最终冻结余额为 0。
+- **评分合并**　每次模拟评分固定耗时 300 ms，测试时调高并发和配额上限。仅用两级缓存时，三轮冷启动各调用 100 次。加入请求合并后，每轮调用 1 次，热缓存下均无新增调用。
+- **限时抢点**　JMeter 直连后端，对默认限流和提高限额两种配置分别测试。24 万次请求中受理 2,400 次、售罄 190,919 次、限流 46,681 次。按领取单核对异步到账流水，各场次 MySQL 与 Redis 剩余库存均为 0。
 
 </details>
 
-### 作品发现与隐私
+## 技术栈与源码
 
-[发现页](backend/src/main/java/com/aicreationcredits/service/community/Recommendations.java)把兴趣推荐、热门作品和新作穿插展示。为了让连续翻页时的顺序保持稳定，系统会保存 10 分钟的推荐快照。快照只记录作品顺序，每次取下一页时都会重新检查可见范围和屏蔽关系。作者刚设为私密的作品，即使还在快照里，也不会再出现在其他人的下一页。
+前端使用原生 HTML、CSS 和 JavaScript 模块。[Nginx](frontend/conf/nginx.conf) 提供静态资源并转发 `/api` 请求。后端基于 Spring Boot 和 MyBatis-Plus，使用 MySQL 保存任务和流水、Redis 缓存评分和报价、RabbitMQ 异步投递任务。
 
-作品检索默认使用 MySQL，也支持 Elasticsearch。搜索索引只收录公开作品的内容，作者创作时使用的私人提示词和参考图不会进入索引。
-
-### 代码导览
-
-| 想了解什么 | 从这里读起 |
-| --- | --- |
-| 页面如何提交任务、跟踪进度 | [generation.js](frontend/html/ai-creation-credits/scripts/generation.js) 订阅 SSE 事件，连接中断或进度超时后只读查询并重连 |
-| 一次报价能用多久 | [ImagePricingService](backend/src/main/java/com/aicreationcredits/service/ImagePricingService.java) 按模型、复杂度、画质和张数计价，报价在 Redis 中保留 5 分钟 |
-| 怎样防止重复扣点 | [ImageTaskServiceImpl](backend/src/main/java/com/aicreationcredits/service/impl/ImageTaskServiceImpl.java) 识别重复请求，在同一事务中创建任务、冻结点数并写入流水 |
-| 谁负责生成和结算 | [ImageTaskWorker](backend/src/main/java/com/aicreationcredits/mq/ImageTaskWorker.java) 通过 RabbitMQ 异步处理任务，[ImageTaskSettlement](backend/src/main/java/com/aicreationcredits/service/ImageTaskSettlement.java) 登记成图并结算 |
-| 任务中断后如何继续 | [ImageTaskSchedule](backend/src/main/java/com/aicreationcredits/mq/ImageTaskSchedule.java) 按时间分发，MySQL 补投到期任务。[ImageTransferService](backend/src/main/java/com/aicreationcredits/service/ImageTransferService.java) 逐张保存进度，接管时核对上传结果 |
-| 如何找到错扣和漏退 | [ImageReconciliationService](backend/src/main/java/com/aicreationcredits/service/ImageReconciliationService.java) 定时核账，[对账 SQL](backend/src/main/resources/mapper/ImageReconciliationMapper.xml) 按结算时的成品记录重算应扣点数 |
-| 作品如何发布和分享 | [社区页面](frontend/html/ai-creation-credits/scripts/community/) 和 [社区服务](backend/src/main/java/com/aicreationcredits/service/community/) 处理发布、可见范围、关注与私信 |
+| 模块 | 关键实现 | 相关测试 |
+| --- | --- | --- |
+| 生图与进度 | [SSE 订阅](frontend/html/ai-creation-credits/scripts/generation.js) · [任务提交](backend/src/main/java/com/aicreationcredits/service/impl/ImageTaskServiceImpl.java) · [任务执行](backend/src/main/java/com/aicreationcredits/mq/ImageTaskWorker.java) | [任务恢复](backend/src/test/java/com/aicreationcredits/service/ImageTransferServiceTest.java) |
+| 计价与账务 | [报价与复杂度](backend/src/main/java/com/aicreationcredits/service/ImagePricingService.java) · [自动对账](backend/src/main/java/com/aicreationcredits/service/ImageReconciliationService.java) · [差异查询](backend/src/main/resources/mapper/ImageReconciliationMapper.xml) | [并发评分](backend/src/test/java/com/aicreationcredits/service/PromptScoresTest.java) |
+| 活动与点数 | [流量控制](backend/src/main/java/com/aicreationcredits/config/TrafficProtection.java) · [库存与流水](backend/src/main/resources/mapper/CreditClaimMapper.xml) | [消息补投](backend/src/test/java/com/aicreationcredits/mq/CreditClaimTaskTest.java) |
+| 作品与社区 | [发布与草稿](frontend/html/ai-creation-credits/scripts/community/composer.js) · [作品检索](backend/src/main/java/com/aicreationcredits/service/community/PostSearchIndex.java) · [私信](backend/src/main/java/com/aicreationcredits/service/community/ChatService.java) | [社区接口](frontend/tests/v21-api.cjs) |
 
 ## 本地体验
 
-本地演示使用内置样图和模拟支付。任务排队、点数结算、作品发布与私信由本地后端处理。只需 Docker 和 Compose，无需云服务密钥。
-
-下载并解压[完整项目](https://github.com/Q-egg/ai-creation-credits/archive/refs/heads/main.zip)，启动 Docker，在包含 `backend/` 和 `frontend/` 的仓库根目录运行以下命令。
+只需 Docker 和 Compose，无需云服务密钥。[下载项目](https://github.com/Q-egg/ai-creation-credits/archive/refs/heads/main.zip)并解压后，在仓库根目录运行以下命令。
 
 ```bash
 docker compose -f frontend/compose.yaml up
 ```
 
-首次启动会联网下载镜像和 Maven 依赖。终端显示「造相演示已就绪」后，打开 **[造相首页](http://127.0.0.1:18180/)**，系统会自动登录体验账号「林间有风」。演示仅监听本机 `18180` 端口。
+看到「造相演示已就绪」后，打开 **[造相首页](http://127.0.0.1:18180/)**。系统会自动登录体验账号「林间有风」。首次运行需要联网拉取镜像和 Maven 依赖。
+
+演示使用内置样图和模拟支付。任务队列、点数结算、作品发布和私信都由本地后端处理。只有网页端口 `127.0.0.1:18180` 对本机开放。
 
 [图像创作](http://127.0.0.1:18180/#studio) · [我的资产](http://127.0.0.1:18180/#assets) · [示例作品](http://127.0.0.1:18180/#post/22005) · [热门活动](http://127.0.0.1:18180/#events) · [消息](http://127.0.0.1:18180/#messages)
 
-<details>
-<summary>体验部分出图、失败退款和限时抢点</summary>
+> **演示数据仅临时保存。** 停止容器前请下载要保留的图片。按 `Ctrl+C` 停止演示，再执行 `docker compose -f frontend/compose.yaml down` 移除容器和网络。
 
-选择 Normal、1K、2 张，不加参考图。输入 `V2部分校验` 可模拟只生成 1 张，输入 `V2失败校验` 可模拟全部失败。点数流水会记录冻结、扣除与退回。
+<details>
+<summary>在演示中验证补图与退款</summary>
+
+选择 Normal、1K、2 张，不加参考图。分别输入 `V2部分校验` 和 `V2失败校验`，就能在「生成记录」和点数流水里对照两种结果。
+
+| 场景 | 生成记录 | 点数结算 |
+| --- | --- | --- |
+| 部分成功 | 保留 1 张成图，可补 1 张 | 扣除 1 张的点数，退回另 1 张的点数 |
+| 全部失败 | 可重试 | 全额解冻 |
 
 示例活动「冬日创作礼」在初始化当天北京时间 20:00 至 22:00 开放，共 200 份，每份 88 点。其他时段也可以签到领点。
 
 </details>
 
-**退出前请下载要保留的图片。** 演示数据库和新生成的图片使用临时存储，停止容器后数据会丢失。按 `Ctrl+C` 停止演示，再运行以下命令移除容器和网络。
+<details>
+<summary>数据库初始化与示例数据</summary>
 
-```bash
-docker compose -f frontend/compose.yaml down
-```
+[Compose](frontend/compose.yaml) 创建独立的 MySQL 8.4 临时数据库 `zx_v2`，按顺序执行下列脚本。本机已有的开发库不参与演示。
 
-### 数据库初始化
+1. [schema.sql](backend/src/main/resources/schema.sql) 创建或升级 42 张表，后端启动时会再次执行。
+2. [本地示例数据.sql](迭代版本/V2.0/本地示例数据.sql) 导入体验账号、创作项目、历史任务、点数流水和活动场次。
+3. [本地社区示例.sql](迭代版本/V2.1/本地社区示例.sql) 导入示例作者、作品、关注关系和消息。
 
-[Compose 配置](frontend/compose.yaml) 在容器中创建独立的 MySQL 8.4 数据库 `zx_v2`，自动执行以下脚本。演示无需导入本地数据库备份，也不会连接已有的开发库。
+两份示例数据脚本只适用于空白演示库。接入自己的数据库时，应用会自动建表，无需导入样例。
 
-| 执行顺序 | 脚本 | 用途 |
-| --- | --- | --- |
-| 1 | [schema.sql](backend/src/main/resources/schema.sql) | 创建或升级 42 张表，包含单图转存、点数对账、模型调用与预算、缩略图和清理记录 |
-| 2 | [本地示例数据.sql](迭代版本/V2.0/本地示例数据.sql) | 添加体验账号、创作项目、历史任务、点数流水和活动场次 |
-| 3 | [本地社区示例.sql](迭代版本/V2.1/本地社区示例.sql) | 添加示例作者、作品、关注关系和消息 |
-
-后端启动时会再次执行 `schema.sql`。两份示例脚本只在初始化空白演示库时导入一次。使用自己的数据库时请参阅[接入真实生图](#接入真实生图)。
+</details>
 
 <details>
 <summary>在 macOS 上使用本机 JDK 运行演示并查看接口文档</summary>
@@ -134,14 +157,14 @@ mvn -f backend/pom.xml clean verify
 bash frontend/tests/run-v2.sh --demo
 ```
 
-脚本复用本机 Maven 依赖，单独启动临时服务。打开 [造相首页](http://127.0.0.1:18180/)、[交互式接口文档](http://127.0.0.1:18181/doc.html) 或 [OpenAPI JSON](http://127.0.0.1:18181/v3/api-docs)。按 `Ctrl+C` 后脚本会清理临时容器和数据。
+脚本复用本机 Maven 依赖，启动隔离的临时服务。打开 [造相首页](http://127.0.0.1:18180/)、[交互式接口文档](http://127.0.0.1:18181/doc.html) 或 [OpenAPI JSON](http://127.0.0.1:18181/v3/api-docs)。按 `Ctrl+C` 后脚本会清理临时容器和数据。
 
 </details>
 
-## 接入真实生图
+## 开发与部署
 
 <details>
-<summary>使用自己的 MySQL、Redis、RabbitMQ、阿里云百炼和 OSS 在本机运行</summary>
+<summary>接入真实生图服务（阿里云百炼与 OSS）</summary>
 
 准备 JDK 21、Maven 3.9、Docker Desktop，以及独立的 MySQL 8.4 空库 `ai_creation_credits`、Redis 和 RabbitMQ。下例使用本机默认端口、无密码 Redis 和 RabbitMQ 的默认虚拟主机。应用启动时自动建表，无需导入演示数据。
 
@@ -199,7 +222,8 @@ docker run --rm -p 127.0.0.1:8080:8080 \
 
 </details>
 
-## 运行测试
+<details>
+<summary>运行后端测试与浏览器集成测试</summary>
 
 从仓库根目录执行。后端测试使用 JDK 21 和 Maven 3.9，编译目标为 Java 11。浏览器测试在 macOS 下运行，需启动 Docker Desktop，并准备 Node.js 22 或 24、`rsync`、Chrome 和 Playwright。两个测试套件共用端口，请依次运行。
 
@@ -211,12 +235,12 @@ bash frontend/tests/run-v2.sh --community   # 发布、权限、消息与多尺�
 ZX_SEARCH=1 bash frontend/tests/run-v2.sh --community  # 另启隔离 Elasticsearch，使用 19200 端口
 ```
 
-## 配置与排查
+</details>
 
 <details>
 <summary>生图调度参数和异常账务核查</summary>
 
-以下配置均位于 `ai-creation-credits.image-generation` 下。
+多实例部署时，任务通过版本号和租约确定当前执行者。MySQL 会记录下次调度时间，Redis 索引丢失后仍能从数据库补投。以下配置均位于 `ai-creation-credits.image-generation` 下。
 
 | 参数 | 默认值 | 用途 |
 |---|---:|---|
@@ -248,7 +272,7 @@ FROM tb_image_reconciliation ORDER BY user_id, task_id, issue;
 <details>
 <summary>图片存储、缩略图与过期对象清理</summary>
 
-[参考图上传](backend/src/main/java/com/aicreationcredits/service/ImageFileService.java)限制为 10 MB，校验格式后流式写入 OSS。[转存](backend/src/main/java/com/aicreationcredits/service/ImageTransferService.java)逐张下载到临时文件并同步计算 SHA-256，单张上限 24 MB，每实例默认同时转存 2 张。无论成功、失败还是失去任务租约，处理结束都会清理对应文件。图片解码保留 2000 万像素上限。
+[参考图上传](backend/src/main/java/com/aicreationcredits/service/ImageFileService.java)上限为 10 MB，校验格式后流式写入 OSS。[转存](backend/src/main/java/com/aicreationcredits/service/ImageTransferService.java)逐张下载到临时文件并同步计算 SHA-256，单张上限 24 MB，每实例默认同时转存 2 张。无论成功、失败还是失去任务租约，处理结束都会清理对应文件。解码时最多处理 2,000 万像素。
 
 [缩略图服务](backend/src/main/java/com/aicreationcredits/service/ImagePreviews.java)在后台为新成品和存量图片生成最长边 560 像素的 JPEG。缩略图按对象键存入独立的 `tb_image_thumbnail` 表。资产和社区接口每次先检查访问权限，再读缓存和预生成图，缺失时按需生成。个人资产详情和下载仍可读取原图。
 
@@ -266,7 +290,7 @@ FROM tb_image_cleanup ORDER BY due_at, id;
 <details>
 <summary>提示词评分、模型调用额度与作品检索</summary>
 
-[提示词评分](backend/src/main/java/com/aicreationcredits/service/PromptScores.java)按用户、提示词摘要、模型和规则版本复用。Caffeine 保存 5 分钟，Redis 保存 30 分钟。同实例并发请求共享一个计算结果，跨实例使用 Redisson 锁。评分规则调整后更新 `ai-creation-credits.prompt-rewrite.score-version`，报价仍只保留 5 分钟。
+[提示词评分](backend/src/main/java/com/aicreationcredits/service/PromptScores.java)按用户、提示词摘要、模型和规则版本复用。Caffeine 保存 5 分钟，Redis 保存 30 分钟。评分规则调整后更新 `ai-creation-credits.prompt-rewrite.score-version`，报价仍只保留 5 分钟。
 
 [模型调用](backend/src/main/java/com/aicreationcredits/service/ModelCalls.java)按评分、改写、生图分别记账。预算以调用次数计，按 UTC 自然日划分。预留、确认、释放及结果未知的记录分别为 `RESERVED`、`CONFIRMED`、`RELEASED`、`UNKNOWN`。在 `tb_model_call` 按任务号追踪，`tb_model_budget` 保存当日占用次数。提交超时后保留未知额度，用户点数仍按实际产出结算。
 
@@ -276,7 +300,7 @@ FROM tb_image_cleanup ORDER BY due_at, id;
 | 共享速率 | 每分钟 `user.rpm` 为 120，`global.rpm` 为 3000，每阶段每模型 `.rpm` 为 600 |
 | 模型并发与预算 | 每阶段每模型 `.parallel` 为 8、`.daily` 为 10000。阶段为 `score`、`rewrite`、`image`，指定模型时用 `image:模型名.daily` 等字段覆盖 |
 
-各实例每 3 秒读取 Redis 哈希 `zx:limits` 的正整数覆盖值。例如 `HSET zx:limits image.daily 200 images.qps 30` 调整每个生图模型的日预算和提交接口每秒限额。用 `HDEL zx:limits image.daily images.qps` 恢复默认配置。状态查询与退款不消耗提交额度。Redis 无法核实额度时拒绝新付费请求，在途任务继续依据数据库处理。
+各实例每 3 秒读取 Redis 哈希 `zx:limits` 的正整数覆盖值。执行 `HSET zx:limits image.daily 200 images.qps 30` 调整每个生图模型的日预算和提交接口每秒限额。用 `HDEL zx:limits image.daily images.qps` 恢复默认配置。状态查询与退款不消耗提交额度。Redis 无法核实额度时拒绝新付费请求，在途任务继续依据数据库处理。
 
 发现页每 30 秒从 MySQL 重算互动权重和热榜。启用全文检索时将 `ai-creation-credits.search.url` 指向 Elasticsearch 8 服务，按需配置 `ai-creation-credits.search.api-key`。应用自动创建 `zx-posts-v1` 索引，每 5 秒同步最多 200 篇变更。重建存量索引时可把 `tb_post.indexed_version` 置为 0，后台会重新同步。
 
