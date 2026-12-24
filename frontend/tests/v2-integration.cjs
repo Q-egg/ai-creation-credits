@@ -717,6 +717,7 @@ async function run() {
           press = (selector) => s(selector).click();
         const before = await balance();
         const subscription = page.waitForResponse(r => r.url().endsWith('/events'));
+        const listPreview = page.waitForResponse(r => r.url().endsWith('/image?thumb=true'), { timeout: 30000 });
         await press('#generate');
         await s('#previews.waiting').waitFor();
         const stream = await subscription;
@@ -751,6 +752,17 @@ async function run() {
         await wait(350);
 
         assert.equal(await balance(), before - 76);
+        const listResponse = await listPreview;
+        assert.equal(listResponse.headers()['content-type'], 'image/jpeg');
+        assert.ok(saved.some(row => listResponse.url().endsWith(row.imageUrl + '?thumb=true')));
+        const dimensions = await page.evaluate(async path => {
+          const blob = await (await fetch(await app.image(path))).blob();
+          const bitmap = await createImageBitmap(blob);
+          return Math.max(bitmap.width, bitmap.height);
+        }, saved[0].imageUrl + '?thumb=true');
+        assert.ok(dimensions > 0 && dimensions <= 560);
+        const denied = await page.request.get(listResponse.url());
+        assert.equal(denied.status(), 401);
         assert.equal(await f.locator('#previews .tile').count(), 2);
         await press('#get');
         const dl = page.waitForEvent('download');

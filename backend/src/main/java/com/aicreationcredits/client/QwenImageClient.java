@@ -15,7 +15,7 @@ import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
 
-import java.io.ByteArrayOutputStream;
+import java.io.OutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
@@ -77,7 +77,7 @@ public class QwenImageClient {
         return response.path("output");
     }
 
-    public byte[] download(String imageUrl) {
+    public void download(String imageUrl, OutputStream output) {
         URI uri = URI.create(imageUrl);
         String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
         if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getRawUserInfo() != null
@@ -85,7 +85,7 @@ public class QwenImageClient {
                 || !host.matches("dashscope-[a-z0-9-]+\\.oss-[a-z0-9-]+\\.aliyuncs\\.com")) {
             throw new ProviderFailure("百炼图片地址无效");
         }
-        return http.execute(uri, HttpMethod.GET, null, response -> {
+        http.execute(uri, HttpMethod.GET, null, response -> {
             MediaType contentType = response.getHeaders().getContentType();
             if (!response.getStatusCode().is2xxSuccessful()
                     || (contentType != null && !MediaType.IMAGE_PNG.isCompatibleWith(contentType)
@@ -96,7 +96,7 @@ public class QwenImageClient {
             if (response.getHeaders().getContentLength() > MAX_IMAGE_BYTES) {
                 throw new ProviderFailure("生图结果超过大小限制");
             }
-            try (InputStream input = response.getBody(); ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            try (InputStream input = response.getBody()) {
                 byte[] buffer = new byte[8192];
                 long total = 0;
                 int count;
@@ -110,7 +110,7 @@ public class QwenImageClient {
                 if (total == 0) {
                     throw new ProviderFailure("生图结果为空");
                 }
-                return output.toByteArray();
+                return null;
             }
         });
     }

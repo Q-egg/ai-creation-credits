@@ -22,12 +22,12 @@ class FeedServiceTest {
             row.setNewRank(i > 40 ? i - 40 : i + 20);
             rows.add(row);
         }
-        List<Long> first = FeedService.mix(rows, 0, 20);
+        List<Long> first = Recommendations.mix(rows, 0, 20);
         assertEquals(10, first.stream().filter(i -> i <= 20).count());
         assertEquals(6, first.stream().filter(i -> i > 20 && i <= 40).count());
         assertEquals(4, first.stream().filter(i -> i > 40).count());
-        first.addAll(FeedService.mix(rows, 20, 20));
-        assertEquals(FeedService.mix(rows, 0, 40), first);
+        first.addAll(Recommendations.mix(rows, 20, 20));
+        assertEquals(Recommendations.mix(rows, 0, 40), first);
         assertEquals(40, new HashSet<>(first).size());
     }
 
@@ -41,7 +41,7 @@ class FeedServiceTest {
             row.setHotRank(i);
             rows.add(row);
         }
-        assertEquals(List.of(1L, 2L, 3L, 4L), FeedService.mix(rows, 0, 20));
-        assertTrue(FeedService.mix(rows, 4, 20).isEmpty());
+        assertEquals(List.of(1L, 2L, 3L, 4L), Recommendations.mix(rows, 0, 20));
+        assertTrue(Recommendations.mix(rows, 4, 20).isEmpty());
     }
 }

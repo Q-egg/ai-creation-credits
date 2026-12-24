@@ -920,3 +920,184 @@ CREATE TABLE IF NOT EXISTS tb_chat_message (
     KEY idx_shared_post (post_id),
     CONSTRAINT ck_message_other CHECK (sender_id <> recipient_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 生图调度。0 排队，1 改写/提交/查询，5 接收成品。租约只限制本次执行者。
+SET @ddl = IF(EXISTS (SELECT 1 FROM information_schema.columns
+    WHERE table_schema=DATABASE() AND table_name='tb_image_task' AND column_name='work_version'),
+    'DO 0', 'ALTER TABLE tb_image_task
+      ADD COLUMN work_version BIGINT NOT NULL DEFAULT 0,
+      ADD COLUMN lease_until DATETIME(3) NULL,
+      ADD COLUMN recovery_until DATETIME(3) NULL,
+      ADD COLUMN submitted_at DATETIME(3) NULL,
+      ADD COLUMN poll_failures INT UNSIGNED NOT NULL DEFAULT 0');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+-- 旧版运行中却没有任务号的请求可能已付费，不能自动再次提交。
+UPDATE tb_image_task SET submitted_at = create_time
+WHERE status = 1 AND work_version = 0 AND submitted_at IS NULL;
+UPDATE tb_image_task SET recovery_until = COALESCE(next_dispatch_time, CURRENT_TIMESTAMP(3))
+WHERE status = 5 AND recovery_until IS NULL;
+
+CREATE TABLE IF NOT EXISTS tb_image_transfer (
+    task_id BIGINT UNSIGNED NOT NULL,
+    source_no TINYINT UNSIGNED NOT NULL COMMENT '供应商返回的原始顺序',
+    file_id BIGINT UNSIGNED NOT NULL COMMENT '转存对象的固定编号',
+    status TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '0待下载 1待确认上传 2已保存 3到期未交付',
+    object_key VARCHAR(1024) NULL,
+    content_hash CHAR(64) CHARACTER SET ascii NULL,
+    attempts INT UNSIGNED NOT NULL DEFAULT 0,
+    next_retry_time DATETIME(3) NULL,
+    failure_reason VARCHAR(255) NULL,
+    PRIMARY KEY (task_id, source_no),
+    UNIQUE KEY uk_transfer_file (file_id),
+    CONSTRAINT ck_transfer_source CHECK (source_no BETWEEN 1 AND 4),
+    CONSTRAINT ck_transfer_status CHECK (status BETWEEN 0 AND 3),
+    CONSTRAINT ck_transfer_object CHECK (status NOT IN (1,2) OR (object_key IS NOT NULL AND content_hash IS NOT NULL))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 首个成功的供应商序号可能不是 1。只在首图改用任务 ID 时保留对象原编号。
+SET @ddl = IF(EXISTS (SELECT 1 FROM information_schema.columns
+    WHERE table_schema=DATABASE() AND table_name='tb_image_file' AND column_name='storage_id'),
+    'DO 0', 'ALTER TABLE tb_image_file ADD COLUMN storage_id BIGINT UNSIGNED NULL,
+      ADD CONSTRAINT ck_storage_alias CHECK (storage_id IS NULL OR (task_id IS NOT NULL AND id=task_id AND output_no=1))');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+-- 旧库重复数据保留原编号、金额、时间。每组最小 ID 占用唯一键，其余仅标记为历史冲突。
+-- 新记录默认参与防重，对账仍读取全部记录，不能把历史冲突当成正常重发。
+SET @ddl = IF(EXISTS (SELECT 1 FROM information_schema.columns
+    WHERE table_schema=DATABASE() AND table_name='tb_image_task' AND column_name='request_guard'),
+    'DO 0', 'ALTER TABLE tb_image_task ADD COLUMN request_guard TINYINT NULL DEFAULT 1');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @need_request_key = NOT EXISTS (SELECT 1 FROM information_schema.statistics
+    WHERE table_schema=DATABASE() AND table_name='tb_image_task' AND index_name='uk_image_request');
+SET @ddl = IF(@need_request_key, 'UPDATE tb_image_task t JOIN (
+    SELECT user_id, CAST(request_id AS BINARY) AS rid, MIN(id) AS first_id
+    FROM tb_image_task GROUP BY user_id, CAST(request_id AS BINARY) HAVING COUNT(*)>1
+) d ON d.user_id=t.user_id AND d.rid=CAST(t.request_id AS BINARY)
+SET t.request_guard=NULL, t.update_time=t.update_time WHERE t.id!=d.first_id', 'DO 0');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+SET @ddl = IF(@need_request_key, 'ALTER TABLE tb_image_task ADD UNIQUE KEY uk_image_request
+    (user_id, (CAST(request_id AS BINARY)), request_guard)', 'DO 0');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @ddl = IF(EXISTS (SELECT 1 FROM information_schema.columns
+    WHERE table_schema=DATABASE() AND table_name='tb_credit_ledger' AND column_name='image_guard'),
+    'DO 0', 'ALTER TABLE tb_credit_ledger ADD COLUMN image_guard TINYINT NULL DEFAULT 1');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @need_ledger_key = NOT EXISTS (SELECT 1 FROM information_schema.statistics
+    WHERE table_schema=DATABASE() AND table_name='tb_credit_ledger' AND index_name='uk_image_ledger');
+SET @ddl = IF(@need_ledger_key, 'UPDATE tb_credit_ledger l JOIN (
+    SELECT biz_id, type, MIN(id) AS first_id FROM tb_credit_ledger
+    WHERE type IN (2,3,4) GROUP BY biz_id,type HAVING COUNT(*)>1
+) d ON d.biz_id=l.biz_id AND d.type=l.type
+SET l.image_guard=NULL, l.update_time=l.update_time WHERE l.id!=d.first_id', 'DO 0');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+SET @ddl = IF(@need_ledger_key, 'ALTER TABLE tb_credit_ledger ADD UNIQUE KEY uk_image_ledger
+    (type, (CASE WHEN type IN (2,3,4) THEN biz_id END), image_guard)', 'DO 0');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+CREATE TABLE IF NOT EXISTS tb_image_reconciliation (
+    user_id BIGINT UNSIGNED NOT NULL,
+    task_id BIGINT UNSIGNED NOT NULL COMMENT '0 表示账户差异',
+    issue VARCHAR(32) NOT NULL,
+    task_status TINYINT NULL,
+    expected BIGINT NOT NULL,
+    actual BIGINT NOT NULL,
+    difference BIGINT GENERATED ALWAYS AS (actual - expected) STORED,
+    checked_at DATETIME(3) NOT NULL,
+    PRIMARY KEY (user_id, task_id, issue)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='当前需人工核查的生图与账户差异';
+
+-- 每次上游调用按 UTC 自然日预留一次。未知结果仍占用预算，不能因 Redis 丢失而重复放行。
+CREATE TABLE IF NOT EXISTS tb_model_budget (
+    budget_day DATE NOT NULL,
+    scope VARCHAR(160) NOT NULL,
+    used_calls INT UNSIGNED NOT NULL DEFAULT 0,
+    PRIMARY KEY (budget_day,scope)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS tb_model_call (
+    call_id VARCHAR(48) CHARACTER SET ascii NOT NULL,
+    user_id BIGINT UNSIGNED NOT NULL,
+    task_id BIGINT UNSIGNED NULL,
+    scope VARCHAR(160) NOT NULL,
+    budget_day DATE NOT NULL,
+    state ENUM('RESERVED','UNKNOWN','CONFIRMED','RELEASED') NOT NULL,
+    created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+    PRIMARY KEY (call_id),
+    KEY idx_model_task (task_id),
+    KEY idx_model_review (state,budget_day,scope)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- 作品内容或作者昵称变化后，索引版本落后的作品由检索服务异步更新。
+SET @ddl = IF(EXISTS (SELECT 1 FROM information_schema.columns
+    WHERE table_schema=DATABASE() AND table_name='tb_post' AND column_name='search_version'),
+    'DO 0', 'ALTER TABLE tb_post ADD COLUMN search_version BIGINT NOT NULL DEFAULT 1,
+        ADD COLUMN indexed_version BIGINT NOT NULL DEFAULT 0');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+-- 列表派生图按对象键复用，不随资产列表或任务详情读出。空记录是有期限的生成占位。
+CREATE TABLE IF NOT EXISTS tb_image_thumbnail (
+    object_key VARCHAR(160) COLLATE utf8mb4_bin NOT NULL,
+    jpeg MEDIUMBLOB NULL,
+    retry_at DATETIME(3) NULL,
+    PRIMARY KEY (object_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+SET @ddl = IF(EXISTS (SELECT 1 FROM information_schema.statistics
+    WHERE table_schema=DATABASE() AND table_name='tb_image_file' AND index_name='idx_image_object'),
+    'DO 0', 'ALTER TABLE tb_image_file ADD INDEX idx_image_object (object_key(160), purged)');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+-- 仅保留待复核的对象。source 为上传回执标记或转存来源，etag 用于桶清查发现的历史对象。
+CREATE TABLE IF NOT EXISTS tb_image_cleanup (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    bucket VARCHAR(128) NOT NULL,
+    object_key VARCHAR(160) NOT NULL,
+    source VARCHAR(64) NULL,
+    content_hash CHAR(64) NULL,
+    etag VARCHAR(128) NULL,
+    created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+    due_at DATETIME(3) NOT NULL,
+    attempts INT UNSIGNED NOT NULL DEFAULT 0,
+    UNIQUE KEY uk_cleanup_object (bucket, object_key),
+    KEY idx_cleanup_due (bucket, due_at, id)
+) ENGINE=InnoDB DEFAULT CHARSET=ascii COLLATE=ascii_bin;
+
+-- 按对象键复核时，避免逐个对象扫描全部任务和单图记录。
+SET @ddl = IF(EXISTS (SELECT 1 FROM information_schema.statistics
+    WHERE table_schema=DATABASE() AND table_name='tb_image_task' AND index_name='idx_task_result_ref'),
+    'DO 0', 'ALTER TABLE tb_image_task ADD INDEX idx_task_result_ref (result_ref(160))');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
+
+SET @ddl = IF(EXISTS (SELECT 1 FROM information_schema.statistics
+    WHERE table_schema=DATABASE() AND table_name='tb_image_transfer' AND index_name='idx_transfer_object'),
+    'DO 0', 'ALTER TABLE tb_image_transfer ADD INDEX idx_transfer_object (object_key(160))');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;

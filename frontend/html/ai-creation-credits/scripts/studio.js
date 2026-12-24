@@ -529,7 +529,7 @@ function setPicture(n) {
   slide = (n + files.length) % files.length;
   id('publishOne').hidden = !detailData.record || !app.publishable(files[slide]);
   app.renderSave(id('bookmark'), files[slide]);
-  plate.src = safeImage(files[slide]);
+  app.showOriginal(plate, files[slide]);
   plate.alt = title + ' 第 ' + (slide + 1) + ' 张';
   id('fraction').textContent = slide + 1 + ' / ' + files.length;
   all('#siblings button').forEach((b, i) => b.setAttribute('aria-pressed', String(slide === i)));
@@ -1032,7 +1032,7 @@ id('previews').onclick = (e) => {
 };
 function showPhoto(i) {
   photoIndex = (photoList.length + i) % photoList.length;
-  id('fullPic').src = images[photoList[photoIndex]] || photoList[photoIndex];
+  app.showOriginal(id('fullPic'), photoList[photoIndex]);
   id('prev').hidden = id('next').hidden = photoList.length < 2;
   $('.fullTools span').textContent = photoIndex + 1 + ' / ' + photoList.length;
   id('pickFull').hidden = showingRef;

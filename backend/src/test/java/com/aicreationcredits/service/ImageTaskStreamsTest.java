@@ -25,6 +25,11 @@ import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 
 class ImageTaskStreamsTest {
+    private void awaitEvent(org.springframework.mock.web.MockHttpServletResponse response, String event) throws Exception {
+        for (int i = 0; i < 200 && !response.getContentAsString().contains(event); i++) Thread.sleep(10);
+        assertTrue(response.getContentAsString().contains(event), event);
+    }
+
     @Test
     void onlyCommittedImagesReachTheOwningUser() throws Exception {
         ImageTask task = new ImageTask();
@@ -35,7 +40,7 @@ class ImageTaskStreamsTest {
         file.setId(456L);
         file.setTaskId(task.getId());
         var tasks = mock(IImageTaskService.class);
-        when(tasks.queryImageTask("123")).thenReturn(Result.ok(new ImageTaskVO.Detail(task, List.of())));
+        when(tasks.detail(7L, 123L)).thenReturn(Result.ok(new ImageTaskVO.Detail(task, List.of(), 0)));
         var user = new UserDTO();
         user.setId(7L);
         UserHolder.saveUser(user);
@@ -49,15 +54,19 @@ class ImageTaskStreamsTest {
                     new ImageTaskController(tasks, mock(ImageFileService.class), streams)).build();
             var result = mvc.perform(get("/image-tasks/123/events")).andReturn();
             var response = result.getResponse();
-            assertTrue(response.getContentAsString().contains("generating"));
+            awaitEvent(response, "generating");
             assertEquals("no", response.getHeader("X-Accel-Buffering"));
 
             var source = new JdbcDataSource();
             source.setURL("jdbc:h2:mem:progress");
             var transaction = new TransactionTemplate(new DataSourceTransactionManager(source));
             var images = List.of(new ImageTaskVO.Image(file));
-            var done = new ImageTaskProgressVO(7L, "123", TASK_SUCCEEDED, "settled", 1, 1, images);
-            context.publishEvent(new ImageTaskProgressVO(8L, "123", TASK_SUCCEEDED, "settled", 1, 1, images));
+            context.publishEvent(new ImageTaskProgressVO(7L, "123", TASK_RUNNING, "receiving", 1, 1, List.of(), 3));
+            awaitEvent(response, "receiving");
+            context.publishEvent(new ImageTaskProgressVO(7L, "123", TASK_RUNNING, "generating", 1, 0, List.of(), 1));
+            context.publishEvent(new ImageTaskProgressVO(7L, "123", TASK_RUNNING, "receiving", 1, 1, List.of(), 3));
+            var done = new ImageTaskProgressVO(7L, "123", TASK_SUCCEEDED, "settled", 1, 1, images, 9);
+            context.publishEvent(new ImageTaskProgressVO(8L, "123", TASK_SUCCEEDED, "settled", 1, 1, images, 9));
             transaction.executeWithoutResult(status -> {
                 context.publishEvent(done);
                 status.setRollbackOnly();
@@ -68,10 +77,13 @@ class ImageTaskStreamsTest {
                 context.publishEvent(done);
                 assertEquals(initialSize, response.getContentAsByteArray().length);
             });
+            awaitEvent(response, "settled");
             String body = response.getContentAsString();
             assertTrue(body.contains("/api/assets/456/image"));
             assertTrue(body.contains("\"percent\":100"));
             assertFalse(body.contains("userId"));
+            assertEquals(1, body.split("event:generating", -1).length - 1);
+            assertEquals(1, body.split("event:receiving", -1).length - 1);
             context.publishEvent(done);
             assertEquals(body, response.getContentAsString());
         } finally {

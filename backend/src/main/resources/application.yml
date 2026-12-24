@@ -26,6 +26,7 @@ ai-creation-credits:
       access-key-id: ${dev.image-generation.oss.access-key-id:}
       access-key-secret: ${dev.image-generation.oss.access-key-secret:}
       retention-days: ${dev.image-generation.oss.retention-days:0}
+      scan-orphans: ${dev.image-generation.oss.scan-orphans:false}
     base-url: ${dev.image-generation.base-url:}
     api-key: ${dev.image-generation.api-key:}
     timeout-seconds: ${dev.image-generation.timeout-seconds:300}
@@ -54,6 +55,10 @@ server:
   address: 127.0.0.1
   port: 8081
 spring:
+  task:
+    scheduling:
+      pool:
+        size: 4
   servlet:
     multipart:
       max-file-size: 10MB
@@ -71,6 +76,8 @@ spring:
     username: ${dev.datasource.username:}
     password: ${dev.datasource.password:}
   redis:
+    timeout: 2s
+    connect-timeout: 2s
     host: ${dev.redis.host:localhost}
     port: ${dev.redis.port:6379}
     lettuce:

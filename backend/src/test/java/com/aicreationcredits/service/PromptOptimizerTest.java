@@ -34,7 +34,11 @@ class PromptOptimizerTest {
         properties.setBaseUrl("https://example.test/v1");
         properties.setApiKey("test-key");
         properties.setModel("test-model");
-        optimizer = new PromptOptimizer(properties, client);
+        ModelCalls calls = mock(ModelCalls.class);
+        when(calls.text(org.mockito.ArgumentMatchers.eq("rewrite"), org.mockito.ArgumentMatchers.eq(7L),
+                org.mockito.ArgumentMatchers.eq(123L), org.mockito.ArgumentMatchers.any()))
+                .thenAnswer(call -> call.getArgument(3, java.util.function.Supplier.class).get());
+        optimizer = new PromptOptimizer(properties, client, calls);
     }
 
     @Test
@@ -42,35 +46,35 @@ class PromptOptimizerTest {
         when(client.rewritePrompt("女孩在湖边"))
                 .thenReturn("```\n改写后的提示词：一位少女伫立在暮色笼罩的盐湖边缘。\n```");
 
-        assertEquals("一位少女伫立在暮色笼罩的盐湖边缘。", optimizer.optimize(123L, "女孩在湖边"));
+        assertEquals("一位少女伫立在暮色笼罩的盐湖边缘。", optimizer.optimize(7L, 123L, "女孩在湖边"));
     }
 
     @Test
     void collapsesWhitespace() {
         when(client.rewritePrompt(anyString())).thenReturn("  湖面   倒映  晚霞 ");
 
-        assertEquals("湖面 倒映 晚霞", optimizer.optimize(123L, "女孩在湖边"));
+        assertEquals("湖面 倒映 晚霞", optimizer.optimize(7L, 123L, "女孩在湖边"));
     }
 
     @Test
     void returnsNullOnBlankResult() {
         when(client.rewritePrompt(anyString())).thenReturn("   ");
 
-        assertNull(optimizer.optimize(123L, "女孩在湖边"));
+        assertNull(optimizer.optimize(7L, 123L, "女孩在湖边"));
     }
 
     @Test
     void returnsNullOnRefusal() {
         when(client.rewritePrompt(anyString())).thenReturn("抱歉，我无法完成该请求。");
 
-        assertNull(optimizer.optimize(123L, "女孩在湖边"));
+        assertNull(optimizer.optimize(7L, 123L, "女孩在湖边"));
     }
 
     @Test
     void returnsNullWithoutThrowingWhenClientFails() {
         when(client.rewritePrompt(anyString())).thenThrow(new RestClientException("timeout"));
 
-        assertNull(optimizer.optimize(123L, "女孩在湖边"));
+        assertNull(optimizer.optimize(7L, 123L, "女孩在湖边"));
     }
 
     @Test
@@ -78,21 +82,21 @@ class PromptOptimizerTest {
         when(client.rewritePrompt("原文"))
                 .thenThrow(new ResourceAccessException("timeout", new SocketTimeoutException()))
                 .thenReturn("改写后的提示词：有薄雾的湖面");
-        assertEquals("有薄雾的湖面", optimizer.optimize(123L, "原文"));
+        assertEquals("有薄雾的湖面", optimizer.optimize(7L, 123L, "原文"));
         verify(client, times(2)).rewritePrompt("原文");
     }
 
     @Test
     void fallsBackAfterSecondTimeout() {
         when(client.rewritePrompt("原文")).thenThrow(new HttpServerErrorException(HttpStatus.GATEWAY_TIMEOUT));
-        assertNull(optimizer.optimize(123L, "原文"));
+        assertNull(optimizer.optimize(7L, 123L, "原文"));
         verify(client, times(2)).rewritePrompt("原文");
     }
 
     @Test
     void doesNotRetryRateLimit() {
         when(client.rewritePrompt("原文")).thenThrow(new HttpClientErrorException(HttpStatus.TOO_MANY_REQUESTS));
-        assertNull(optimizer.optimize(123L, "原文"));
+        assertNull(optimizer.optimize(7L, 123L, "原文"));
         verify(client).rewritePrompt("原文");
     }
 
@@ -100,7 +104,7 @@ class PromptOptimizerTest {
     void exhaustedConnectionPoolFallsBackWithoutRetry() {
         when(client.rewritePrompt("原文")).thenThrow(
                 new ResourceAccessException("pool exhausted", new ConnectionPoolTimeoutException()));
-        assertNull(optimizer.optimize(123L, "原文"));
+        assertNull(optimizer.optimize(7L, 123L, "原文"));
         verify(client).rewritePrompt("原文");
     }
 
@@ -108,7 +112,7 @@ class PromptOptimizerTest {
     void skipsClientWhenDisabled() {
         properties.setEnabled(false);
 
-        assertNull(optimizer.optimize(123L, "女孩在湖边"));
+        assertNull(optimizer.optimize(7L, 123L, "女孩在湖边"));
         verify(client, never()).rewritePrompt(anyString());
     }
 
@@ -116,7 +120,7 @@ class PromptOptimizerTest {
     void skipsClientWhenNotConfigured() {
         properties.setApiKey("");
 
-        assertNull(optimizer.optimize(123L, "女孩在湖边"));
+        assertNull(optimizer.optimize(7L, 123L, "女孩在湖边"));
         verify(client, never()).rewritePrompt(anyString());
     }
 
@@ -125,12 +129,12 @@ class PromptOptimizerTest {
         properties.setMaxOutputChars(5);
         when(client.rewritePrompt(anyString())).thenReturn("一二三四五六七八");
 
-        assertEquals("一二三四五", optimizer.optimize(123L, "女孩在湖边"));
+        assertEquals("一二三四五", optimizer.optimize(7L, 123L, "女孩在湖边"));
     }
 
     @Test
     void returnsNullForBlankInput() {
-        assertNull(optimizer.optimize(123L, "  "));
+        assertNull(optimizer.optimize(7L, 123L, "  "));
         verify(client, never()).rewritePrompt(anyString());
     }
 }

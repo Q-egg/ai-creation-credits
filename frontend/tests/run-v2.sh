@@ -10,6 +10,7 @@ case "$mode" in
 esac
 tests="$repo/frontend/tests"
 scratch=$(mktemp -d /private/tmp/zx-it.XXXXXXXX)
+export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-} -Dcsp.sentinel.log.dir=$scratch/sentinel"
 prefix="zx-v2-test-$$"
 web_port=18080
 app_port=18081
@@ -87,6 +88,12 @@ start_service redis -p "127.0.0.1:$redis_port:6379" redis:8
 start_service broker -p "127.0.0.1:$broker_port:5672" -e RABBITMQ_DEFAULT_USER=zx_v2 -e RABBITMQ_DEFAULT_PASS=zx_v2_test_only -e RABBITMQ_DEFAULT_VHOST=zx_v2 rabbitmq:4-management
 sed "s/:8081;/:$app_port;/g" frontend/conf/nginx.conf >"$scratch/nginx.conf"
 start_service nginx -p "127.0.0.1:$web_port:8080" -v "$repo/frontend/html:/usr/share/nginx/html:ro" -v "$scratch/nginx.conf:/etc/nginx/nginx.conf:ro" nginx:stable-alpine
+if [[ "${ZX_SEARCH:-0}" == 1 ]]; then
+  start_service search -p 127.0.0.1:19200:9200 -e discovery.type=single-node -e xpack.security.enabled=false \
+    -e ES_JAVA_OPTS="-Xms384m -Xmx384m" docker.elastic.co/elasticsearch/elasticsearch:8.17.4
+  export JAVA_TOOL_OPTIONS="$JAVA_TOOL_OPTIONS -Dai-creation-credits.search.url=http://127.0.0.1:19200"
+  wait_for_service curl -fsS "http://127.0.0.1:19200/_cluster/health?wait_for_status=yellow"
+fi
 wait_for_service docker exec "$prefix-db" sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -h127.0.0.1 -uroot -e "SELECT 1" zx_v2'
 test_sql <backend/src/main/resources/schema.sql
 test_sql <迭代版本/V2.0/本地示例数据.sql
@@ -126,6 +133,13 @@ if [[ "$mode" == --demo ]]; then
   exit 0
 elif [[ "$mode" == --community ]]; then
   test_sql <<<"SELECT COUNT(*), COUNT(DISTINCT public_no) FROM tb_user" | grep -qx $'24\t24'
+  if [[ "${ZX_SEARCH:-0}" == 1 ]]; then
+    index_ready() {
+      curl -fsS "http://127.0.0.1:19200/zx-posts-v1/_count" | grep -Eq '"count":[1-9]'
+    }
+    wait_for_service index_ready
+    echo '通过 · Elasticsearch 公开作品索引就绪'
+  fi
   node "$tests/v21-visual.cjs"
   node "$tests/v21-browser.cjs"
   node "$tests/v21-api.cjs"
@@ -138,6 +152,12 @@ elif [[ "$mode" == --community ]]; then
   done
 else
   node "$tests/v2-integration.cjs"
+  test_sql <<'SQL' | grep -qx 1
+SELECT EXISTS (SELECT 1 FROM tb_image_thumbnail h JOIN tb_image_file f ON f.object_key=h.object_key
+    WHERE f.object_key LIKE 'image/%' AND f.purged=0 AND LEFT(h.jpeg,2)=X'FFD8' AND h.retry_at IS NULL)
+    AND NOT EXISTS (SELECT 1 FROM tb_image_cleanup WHERE object_key LIKE 'reference/%');
+SQL
+  echo "通过 · 生成成品已预存 JPEG 缩略图，参考图上传意向已清除"
   test_sql <<<"SELECT COUNT(*) FROM tb_credit_seckill_activity WHERE activity_id=26102 AND stock<>199" | grep -qx 0
   # 已有模板的库升级两次，确认不重复发布、不借用体验用户的私人资产。
   for pass in 1 2; do
@@ -164,7 +184,12 @@ SELECT COUNT(*) FROM (
 SELECT COUNT(*) FROM tb_credit_account c WHERE frozen_points <> 0
   OR available_points <> (SELECT SUM(available_delta) FROM tb_credit_ledger l WHERE l.user_id=c.user_id);
 SELECT COUNT(*) FROM (SELECT user_id, activity_id FROM tb_credit_claim WHERE status=1 GROUP BY user_id, activity_id HAVING COUNT(*) > 1) duplicates;
+SELECT COUNT(*) FROM tb_model_call c JOIN tb_image_task t ON c.task_id=t.id
+  WHERE c.scope LIKE 'image:%' AND (c.state='RESERVED' OR (t.status=7 AND c.state!='RELEASED')
+    OR (t.provider_task_id IS NOT NULL AND c.state!='CONFIRMED'));
+SELECT COUNT(*) FROM tb_model_budget b WHERE b.used_calls != (
+  SELECT COUNT(*) FROM tb_model_call c WHERE c.scope=b.scope AND c.budget_day=b.budget_day AND c.state!='RELEASED');
 SQL
 )
-if [[ "$errors" != $'0\n0\n0' ]]; then echo "账实核对失败 $errors" >&2; exit 1; fi
+if [[ "$errors" != $'0\n0\n0\n0\n0' ]]; then echo "账实核对失败 $errors" >&2; exit 1; fi
 echo "账实核对通过"

@@ -18,6 +18,7 @@ public class ImageFile {
     private Integer outputNo;
     private boolean purged;
     private String objectKey;
+    private Long storageId;
     private LocalDateTime expiresAt;
     private LocalDateTime createTime;
 }

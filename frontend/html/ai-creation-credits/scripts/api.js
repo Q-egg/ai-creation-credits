@@ -75,13 +75,14 @@ async function taskEvents(id, onUpdate) {
     while (true) {
       const { value, done } = await reader.read();
       if (done || token !== current()) throw Error('任务连接已关闭');
-      keepAlive();
       const lines = (pending + decoder.decode(value, { stream: true })).split(/\r?\n/);
       pending = lines.pop();
       for (const line of lines) {
         if (!line.startsWith('data:')) continue;
         const { data, success } = JSON.parse(line.slice(5));
         if (!success || data?.taskId !== id) throw Error('进度数据异常');
+        // 心跳只能证明连接还在，不能替代任务进度。长时间没有业务事件时改查详情。
+        keepAlive();
         if (data.assetId && data.imageUrl) {
           images.push(data);
           // 后续预览和资产列表共享鉴权图片缓存，避免重复下载。
@@ -167,9 +168,11 @@ async function image(path) {
   return job;
 }
 function forgetImage(path) {
-  if (objects.has(path)) {
-    URL.revokeObjectURL(objects.get(path));
-    objects.delete(path);
+  for (const url of [path, path + '?thumb=true']) {
+    if (objects.has(url)) {
+      URL.revokeObjectURL(objects.get(url));
+      objects.delete(url);
+    }
   }
 }
 async function download(path, name, body) {

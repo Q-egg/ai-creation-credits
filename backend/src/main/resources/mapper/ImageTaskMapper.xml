@@ -28,80 +28,115 @@
         WHERE user_id = #{userId}
     </insert>
 
+    <select id="backlogFull" resultType="boolean">
+        SELECT COUNT(*) &gt;= #{limit} FROM (
+            SELECT id FROM tb_image_task WHERE status IN (0, 1, 5) LIMIT #{limit}
+        ) pending
+    </select>
+
+    <sql id="activeWork">
+        ((status IN (0, 1) AND create_time &gt; TIMESTAMPADD(SECOND, -#{timeout}, CURRENT_TIMESTAMP(3)))
+          OR (status = 5 AND recovery_until &gt; CURRENT_TIMESTAMP(3)))
+        AND (lease_until IS NULL OR lease_until &lt;= CURRENT_TIMESTAMP(3))
+    </sql>
+
     <sql id="dispatchable">
-        (status = 0 OR (status = 1 AND provider_task_id IS NOT NULL))
-        AND create_time &gt; TIMESTAMPADD(SECOND, -#{timeout}, CURRENT_TIMESTAMP(3))
+        <include refid="activeWork"/>
         AND (next_dispatch_time IS NULL OR next_dispatch_time &lt;= CURRENT_TIMESTAMP(3))
     </sql>
 
-    <select id="findDispatchableTasks" resultType="java.lang.Long">
-        SELECT id FROM tb_image_task WHERE <include refid="dispatchable"/>
+    <select id="findDispatchableTasks" resultType="com.aicreationcredits.entity.ImageTask">
+        SELECT id, work_version FROM tb_image_task WHERE <include refid="dispatchable"/>
+        <if test="ids != null">
+            AND id IN <foreach collection="ids" item="id" open="(" close=")" separator=",">#{id}</foreach>
+        </if>
         ORDER BY COALESCE(next_dispatch_time, create_time), id LIMIT 50
     </select>
 
+    <select id="scheduledTasks" resultType="com.aicreationcredits.entity.ImageTask">
+        SELECT id, next_dispatch_time FROM tb_image_task WHERE status IN (0,1,5)
+          AND next_dispatch_time > CURRENT_TIMESTAMP(3)
+    </select>
+
     <update id="reserveDispatch">
-        UPDATE tb_image_task
-        SET next_dispatch_time = TIMESTAMPADD(SECOND, #{interval}, CURRENT_TIMESTAMP(3))
-        WHERE id = #{id} AND <include refid="dispatchable"/>
+        UPDATE tb_image_task SET next_dispatch_time = TIMESTAMPADD(SECOND, #{interval}, CURRENT_TIMESTAMP(3))
+        WHERE id = #{id} AND work_version = #{version} AND <include refid="dispatchable"/>
     </update>
 
     <select id="findExpiredTasks" resultType="com.aicreationcredits.entity.ImageTask">
-        SELECT id, user_id, cost_points, image_count, reference_points FROM tb_image_task
-        WHERE (status IN (0, 1)
-               AND create_time &lt;= TIMESTAMPADD(SECOND, -#{timeout}, CURRENT_TIMESTAMP(3)))
-           OR (status = 5 AND next_dispatch_time &lt;= CURRENT_TIMESTAMP(3))
+        SELECT id, user_id, status, work_version, cost_points, image_count, reference_points, recovery_until
+        FROM tb_image_task
+        WHERE (status IN (0, 1) AND create_time &lt;= TIMESTAMPADD(SECOND, -#{timeout}, CURRENT_TIMESTAMP(3)))
+           OR (status = 5 AND recovery_until &lt;= CURRENT_TIMESTAMP(3))
         ORDER BY create_time, id LIMIT 50
     </select>
 
-    <update id="startTask">
-        UPDATE tb_image_task SET status = 1
-        WHERE id = #{id} AND status = 0
-          AND create_time &gt; TIMESTAMPADD(SECOND, -#{timeout}, CURRENT_TIMESTAMP(3))
+    <!-- 只有消费时取得的版本才能提交、推进阶段或释放租约。 -->
+    <update id="acquireWork">
+        UPDATE tb_image_task SET work_version = work_version + 1,
+            status = CASE WHEN status = 0 THEN 1 ELSE status END,
+            lease_until = TIMESTAMPADD(SECOND, #{lease}, CURRENT_TIMESTAMP(3))
+        WHERE id = #{task.id} AND status = #{task.status} AND work_version = #{task.workVersion}
+          AND <include refid="activeWork"/>
     </update>
 
-    <!-- 抢占成功即获得成功结算权；next_dispatch_time 在 status=5 时表示租约截止时间。 -->
-    <update id="claimSettlement">
-        UPDATE tb_image_task
-        SET status = 5,
-            next_dispatch_time = TIMESTAMPADD(SECOND, #{lease}, CURRENT_TIMESTAMP(3))
-        WHERE id = #{id} AND status = 1
-          AND create_time &gt; TIMESTAMPADD(SECOND, -#{timeout}, CURRENT_TIMESTAMP(3))
-    </update>
+    <sql id="owned">
+        id = #{task.id} AND work_version = #{task.workVersion}
+        AND lease_until &gt; CURRENT_TIMESTAMP(3)
+    </sql>
 
-    <update id="releaseSettlementClaim">
-        UPDATE tb_image_task
-        SET status = 1, next_dispatch_time = NULL
-        WHERE id = #{id} AND status = 5
+    <update id="markSubmitting">
+        UPDATE tb_image_task SET submitted_at = CURRENT_TIMESTAMP(3)
+        WHERE <include refid="owned"/> AND status = 1 AND submitted_at IS NULL AND provider_task_id IS NULL
+          AND create_time &gt; TIMESTAMPADD(SECOND, -#{timeout}, CURRENT_TIMESTAMP(3))
     </update>
 
     <update id="saveProviderTask">
-        UPDATE tb_image_task
-        SET provider_task_id = #{providerTaskId},
+        UPDATE tb_image_task SET provider_task_id = #{providerTaskId}, lease_until = NULL,
             next_dispatch_time = TIMESTAMPADD(SECOND, #{interval}, CURRENT_TIMESTAMP(3))
-        WHERE id = #{id} AND status = 1 AND provider_task_id IS NULL
+        WHERE <include refid="owned"/> AND status = 1 AND submitted_at IS NOT NULL AND provider_task_id IS NULL
+    </update>
+
+    <update id="reschedule">
+        UPDATE tb_image_task SET lease_until = NULL, poll_failures = #{failures},
+            next_dispatch_time = TIMESTAMPADD(SECOND, #{delay}, CURRENT_TIMESTAMP(3))
+        WHERE <include refid="owned"/> AND status IN (1, 5)
+    </update>
+
+    <update id="startTransfer">
+        UPDATE tb_image_task SET status = 5, poll_failures = 0,
+            recovery_until = TIMESTAMPADD(SECOND, #{recovery}, CURRENT_TIMESTAMP(3))
+        WHERE <include refid="owned"/> AND status = 1 AND provider_task_id IS NOT NULL
+          AND create_time &gt; TIMESTAMPADD(SECOND, -#{timeout}, CURRENT_TIMESTAMP(3))
+    </update>
+
+    <update id="fenceExpiredTransfer">
+        UPDATE tb_image_task SET work_version = work_version + 1, lease_until = NULL
+        WHERE id = #{id} AND status = 5 AND work_version = #{workVersion}
+          AND recovery_until &lt;= CURRENT_TIMESTAMP(3)
     </update>
 
     <update id="finishTask">
         UPDATE tb_image_task
         SET status = #{status}, result_ref = #{resultRef,jdbcType=VARCHAR},
             failure_reason = #{failureReason,jdbcType=VARCHAR},
-            finish_time = CURRENT_TIMESTAMP(3), next_dispatch_time = NULL
-        WHERE id = #{id}
+            finish_time = CURRENT_TIMESTAMP(3), next_dispatch_time = NULL, lease_until = NULL
+        WHERE id = #{task.id} AND work_version = #{task.workVersion}
         <choose>
             <when test="status == 7">
                 AND status = 0
             </when>
             <when test="status == 4">
-                AND ((status IN (0, 1)
-                      AND create_time &lt;= TIMESTAMPADD(SECOND, -#{timeout}, CURRENT_TIMESTAMP(3)))
-                     OR (status = 5 AND next_dispatch_time &lt;= CURRENT_TIMESTAMP(3)))
+                AND ((status IN (0, 1) AND create_time &lt;= TIMESTAMPADD(SECOND, -#{timeout}, CURRENT_TIMESTAMP(3)))
+                  OR (status = 5 AND recovery_until &lt;= CURRENT_TIMESTAMP(3)))
             </when>
             <when test="status == 2 or status == 6">
-                AND status = 5
+                AND status = 5 AND ((lease_until &gt; CURRENT_TIMESTAMP(3) AND recovery_until &gt; CURRENT_TIMESTAMP(3))
+                  OR (lease_until IS NULL AND recovery_until &lt;= CURRENT_TIMESTAMP(3)))
             </when>
             <otherwise>
-                AND status = 1
-                AND create_time &gt; TIMESTAMPADD(SECOND, -#{timeout}, CURRENT_TIMESTAMP(3))
+                AND status = 1 AND lease_until &gt; CURRENT_TIMESTAMP(3)
+                  AND create_time &gt; TIMESTAMPADD(SECOND, -#{timeout}, CURRENT_TIMESTAMP(3))
             </otherwise>
         </choose>
     </update>

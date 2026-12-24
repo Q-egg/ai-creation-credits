@@ -57,6 +57,68 @@ async function session(browser, userNumber, route) {
   return page;
 }
 
+async function checkFeedActions(browser) {
+  const page = await session(browser, 'guest', 'home');
+  const home = frame(page);
+  await seen(home, 'main article');
+  const doc = page.frames().find((f) => f.url().endsWith('/home.html'));
+  const feed = '**/api/community/public/feed?*';
+  const calls = [];
+  page.on('request', (req) => {
+    const url = new URL(req.url());
+    if (url.pathname === '/api/community/public/feed') calls.push(url.searchParams);
+  });
+  const cards = () => home.locator('main article').evaluateAll((items) => items.map((el) => el.dataset.work));
+  const position = () => doc.evaluate(() => window.feedPosition());
+  const refresh = home.locator('#refreshFeed');
+  const top = home.locator('#backToTop');
+  assert.ok(await top.isHidden());
+  while (await home.locator('#moreResults').isVisible()) {
+    const before = (await position()).pages;
+    await doc.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+    await doc.waitForFunction((n) => window.feedPosition().pages > n, before);
+  }
+  await doc.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+  await seen(home, '#feedEnd');
+  await seen(home, '#backToTop');
+  const original = await cards();
+  assert.ok(original.length > 20 && new Set(original).size === original.length);
+  const count = calls.length;
+  await photo(page, '首页-底部');
+  await top.click();
+  await doc.waitForFunction(() => scrollY === 0);
+  assert.deepEqual(await cards(), original);
+  assert.equal(calls.length, count);
+  assert.ok(await top.isHidden());
+
+  // 模拟一次业务失败。重试仍请求真实后端，不能丢掉原来的分页或滚动位置。
+  await doc.evaluate(() => scrollTo(0, innerHeight + 20));
+  const before = await position();
+  await page.route(feed, (route) => route.fulfill({ json: { success: false, errorMsg: '暂时不可用' } }), { times: 1 });
+  await refresh.evaluate((node) => {
+    node.click();
+    node.click();
+  });
+  await seen(home, '#feedNotice button');
+  assert.equal(calls.length, count + 1);
+  assert.deepEqual(await position(), before);
+  assert.deepEqual(await cards(), original);
+  await home.locator('#feedNotice button').click();
+  await doc.waitForFunction(() => window.feedPosition().pages === 1 && scrollY === 0);
+  assert.equal(calls.at(-1).get('current'), '1');
+  assert.ok(!calls.at(-1).has('after') && calls.at(-1).get('snapshot') !== calls[0].get('snapshot'));
+  assert.equal((await cards()).length, 20);
+
+  await home.locator('[data-cat="2"]').click();
+  await seen(home, 'main article');
+  await nav(page, 'home');
+  await seen(home, '#feedNotice');
+  assert.equal(calls.at(-1).get('category'), '风景自然');
+  assert.equal((await position()).category, 2);
+  await page.context().close();
+  console.log('通过 · 首页滚动翻页、回顶保序、刷新防重、失败重试、新快照及保留分类');
+}
+
 async function run() {
   const token = (await (await fetch(host + 'api/user/experience', { method: 'POST' })).json()).data;
   const marker = await fetch(host + 'api/v2-test', { headers: { authorization: token } });
@@ -67,6 +129,7 @@ async function run() {
     executablePath: process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   });
   try {
+    await checkFeedActions(browser);
     const a = await session(browser, 0, 'home');
     const home = frame(a);
     await seen(home, 'main [data-work^="p"]');

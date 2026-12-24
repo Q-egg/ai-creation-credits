@@ -50,6 +50,21 @@
     <div id="creators" aria-label="我关注的作者" hidden></div>
     <main aria-label="作品列表"></main>
     <button id="moreResults" hidden>加载更多</button>
+    <div id="feedEnd" hidden>已经到底了</div>
+    <div class="feed-actions" role="group" aria-label="浏览操作">
+      <button id="backToTop" aria-label="回到顶部" hidden>
+        <span>回到顶部</span>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14M12 20V8m-6 6 6-6 6 6" /></svg>
+      </button>
+      <button id="refreshFeed" aria-label="刷新首页">
+        <span>刷新</span>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.4 10a8.6 8.6 0 1 0-.6 6M20.4 4.7V10h-5.3" /></svg>
+      </button>
+    </div>
+    <div id="feedNotice" role="status" hidden>
+      <span></span>
+      <button hidden>重试</button>
+    </div>
     <dialog id="work" aria-labelledby="worktitle">
       <button class="dismiss floating" aria-label="关闭作品">
         <svg

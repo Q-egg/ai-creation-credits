@@ -87,7 +87,7 @@
                 #{form.showPrompt}, #{form.allowRemix}, #{form.allowDownload})
     </insert>
     <update id="update">
-        UPDATE tb_post SET title = #{form.title}, body = #{form.body}, category = #{form.category},
+        UPDATE tb_post SET search_version = search_version + 1, title = #{form.title}, body = #{form.body}, category = #{form.category},
                topics = #{form.topics}, visibility = #{form.visibility}, show_prompt = #{form.showPrompt},
                allow_remix = #{form.allowRemix}, allow_download = #{form.allowDownload}, edited_at = UTC_TIMESTAMP(3)
         WHERE id = #{id}
@@ -107,7 +107,7 @@
         <foreach collection="ids" item="user" separator=",">(#{id}, #{user})</foreach>
     </insert>
     <update id="delete">
-        UPDATE tb_post SET deleted = 1, pin_order = NULL WHERE id = #{id}
+        UPDATE tb_post SET search_version = search_version + 1, deleted = 1, pin_order = NULL WHERE id = #{id}
     </update>
 
     <insert id="react">

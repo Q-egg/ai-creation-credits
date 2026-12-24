@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.aicreationcredits.mapper.ImageReconciliationMapper">
+    <!-- 仅自动补偿来源明确、无产出、只有一笔原始冻结且账户没有其他在途款的任务。 -->
+    <sql id="unreleased">
+        FROM tb_image_task t JOIN tb_credit_account a ON a.user_id = t.user_id
+        WHERE t.status IN (3,4,7) AND t.imported = 0 AND t.deleted = 0
+          AND t.finish_time IS NOT NULL AND t.result_ref IS NULL AND t.cost_points = a.frozen_points
+          AND NOT EXISTS (SELECT 1 FROM tb_image_task dup WHERE dup.user_id=t.user_id AND dup.id!=t.id
+                          AND CAST(dup.request_id AS BINARY)=CAST(t.request_id AS BINARY))
+          AND NOT EXISTS (SELECT 1 FROM tb_image_file f WHERE f.task_id = t.id)
+          AND NOT EXISTS (SELECT 1 FROM tb_image_transfer p WHERE p.task_id = t.id AND p.status = 2)
+          AND NOT EXISTS (SELECT 1 FROM tb_image_task active
+                          WHERE active.user_id = t.user_id AND active.status IN (0,1,5))
+          AND EXISTS (SELECT 1 FROM tb_credit_ledger l WHERE l.biz_id = t.id AND l.user_id = t.user_id
+                      AND l.type = 2 AND l.frozen_delta = t.cost_points)
+          AND (SELECT COUNT(*) FROM tb_credit_ledger l WHERE l.biz_id = t.id AND l.type IN (2,3,4)) = 1
+          AND NOT EXISTS (SELECT 1 FROM tb_credit_ledger l WHERE l.user_id = t.user_id
+                          AND l.type IN (2,3,4) AND l.biz_id != t.id
+                          GROUP BY l.biz_id HAVING SUM(l.frozen_delta) != 0)
+          AND a.available_points = (SELECT SUM(l.available_delta) FROM tb_credit_ledger l WHERE l.user_id = t.user_id)
+    </sql>
+
+    <select id="missingReleases" resultType="com.aicreationcredits.entity.ImageTask">
+        SELECT t.id, t.user_id, t.cost_points <include refid="unreleased"/> ORDER BY t.user_id LIMIT 50
+    </select>
+
+    <select id="canRelease" resultType="boolean">
+        SELECT EXISTS (SELECT 1 <include refid="unreleased"/>
+          AND t.id = #{task.id} AND t.user_id = #{task.userId} AND t.cost_points = #{task.costPoints})
+    </select>
+
+    <delete id="clearReport">
+        DELETE FROM tb_image_reconciliation
+    </delete>
+
+    <!-- 同一语句的一致性快照。成品包含后来移入回收站和彻底删除的行，导入示例没有生图账。 -->
+    <insert id="rebuildReport">
+        INSERT INTO tb_image_reconciliation (user_id,task_id,issue,task_status,expected,actual,checked_at)
+        <!-- 账户从零开户，按全量流水计算同一快照下的期末余额。 -->
+        WITH accounts AS (
+            SELECT a.user_id, a.available_points, a.frozen_points,
+                   COALESCE(SUM(l.available_delta),0) AS available, COALESCE(SUM(l.frozen_delta),0) AS frozen
+            FROM tb_credit_account a LEFT JOIN tb_credit_ledger l ON a.user_id=l.user_id
+            GROUP BY a.user_id, a.available_points, a.frozen_points
+        ), ledger AS (
+            SELECT user_id, biz_id,
+                   SUM(IF(type=2, frozen_delta, 0)) AS held,
+                   SUM(IF(type=3, -frozen_delta, 0)) AS charged,
+                   SUM(IF(type=4, -frozen_delta, 0)) AS released,
+                   COUNT(*) - COUNT(DISTINCT type) AS duplicates
+            FROM tb_credit_ledger WHERE type IN (2,3,4) GROUP BY user_id, biz_id
+        ), outputs AS (
+            SELECT task_id, user_id, COUNT(*) AS produced FROM tb_image_file
+            WHERE task_id IS NOT NULL GROUP BY task_id, user_id
+        ), attempts AS (
+            SELECT t.id, t.user_id, t.status, t.image_count, t.reference_points, t.cost_points,
+                   COALESCE(t.root_task_id, t.id) AS root_id,
+                   COUNT(*) OVER (PARTITION BY t.user_id, CAST(t.request_id AS BINARY)) AS requests,
+                   COALESCE(f.produced,0) AS produced,
+                   COALESCE(SUM(f.produced)
+                      OVER (PARTITION BY t.user_id, COALESCE(t.root_task_id,t.id)
+                            ORDER BY t.create_time,t.id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING),0) AS previous_count
+            FROM tb_image_task t LEFT JOIN outputs f ON f.task_id=t.id AND f.user_id=t.user_id
+            WHERE t.imported=0
+        ), amounts AS (
+            SELECT t.*, r.image_count AS target,
+                   IF(t.previous_count=0, 5*(SELECT COUNT(*) FROM tb_image_task_reference ref
+                                            WHERE ref.task_id=t.root_id),0) AS reference_due,
+                   COALESCE(l.held,0) AS held, COALESCE(l.charged,0) AS charged,
+                   COALESCE(l.released,0) AS released, COALESCE(l.duplicates,0) AS duplicates
+            FROM attempts t LEFT JOIN ledger l ON l.user_id=t.user_id AND l.biz_id=t.id
+            LEFT JOIN tb_image_task r ON r.id=t.root_id AND r.user_id=t.user_id
+        ), bills AS (
+            SELECT a.*, IF(status IN (0,1,5),cost_points,0) AS pending,
+                   IF(produced=0, 0, ((cost_points-reference_points) DIV image_count)*produced+reference_due) AS due
+            FROM amounts a
+        ), issues AS (
+            SELECT user_id, 0 AS task_id, 'AVAILABLE' AS issue, NULL AS task_status, available AS expected,
+                   available_points AS actual FROM accounts
+            UNION ALL SELECT user_id,0,'FROZEN',NULL,frozen,frozen_points FROM accounts
+            UNION ALL SELECT user_id,id,'FREEZE',status,cost_points,held FROM bills
+            UNION ALL SELECT user_id,id,'DEDUCT',status,due,charged FROM bills
+            UNION ALL SELECT user_id,id,'RELEASE',status,CAST(cost_points AS SIGNED)-due-pending,released FROM bills
+            UNION ALL SELECT user_id,id,'PENDING',status,pending,held-charged-released FROM bills
+            UNION ALL SELECT user_id,id,'REFERENCE',status,reference_due,reference_points FROM bills
+            UNION ALL SELECT user_id,id,'GROUP_COUNT',status,COALESCE(target,0),previous_count+image_count FROM bills
+            UNION ALL SELECT user_id,id,'OUTPUT_COUNT',status,IF(status=2,image_count,0),produced FROM bills WHERE status!=6
+            UNION ALL SELECT user_id,id,'PARTIAL_COUNT',status,1,0 FROM bills
+                      WHERE status=6 AND (produced=0 OR produced>=image_count)
+            UNION ALL SELECT user_id,id,'DUPLICATE_REQUEST',status,1,requests FROM bills
+            UNION ALL SELECT user_id,id,'DUPLICATE_LEDGER',status,0,duplicates FROM bills
+            UNION ALL SELECT l.user_id,l.biz_id,'UNKNOWN_TASK',NULL,1,0 FROM ledger l
+                      WHERE NOT EXISTS (SELECT 1 FROM tb_image_task t WHERE t.id=l.biz_id AND t.user_id=l.user_id)
+        )
+        SELECT user_id,task_id,issue,task_status,expected,actual,CURRENT_TIMESTAMP(3)
+        FROM issues WHERE expected != actual
+    </insert>
+</mapper>

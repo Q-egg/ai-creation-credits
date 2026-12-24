@@ -3,6 +3,7 @@ package com.aicreationcredits.service.community;
 import com.aicreationcredits.dto.ChatDTO;
 import com.aicreationcredits.mapper.ChatMapper;
 import com.aicreationcredits.mapper.PostMapper;
+import com.aicreationcredits.service.ImagePreviews;
 import com.aicreationcredits.vo.ChatVO;
 import com.aicreationcredits.vo.ImageDownloadVO;
 import com.aicreationcredits.vo.PostVO;
@@ -106,7 +107,7 @@ public class ChatService {
 
     public ImageDownloadVO picture(long message) {
         ChatVO.Message item = chat.picture(viewerId(), message);
-        return item == null ? null : images.jpeg(item.getPicture());
+        return item == null ? null : ImagePreviews.jpeg(item.getPicture());
     }
 
     public void settings(long other, String action, boolean active) {

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.aicreationcredits.mapper.PostSearchMapper">
+    <!-- 非公开或已撤下的作品只取编号用于删除。绝不读取生图任务的私人提示词。 -->
+    <select id="pending" resultType="com.aicreationcredits.mapper.PostSearchMapper$Document">
+        SELECT p.id, p.search_version AS version, published.title, published.body, published.topics, u.nick_name AS author,
+            IF(published.show_prompt, (SELECT JSON_ARRAYAGG(i.display_prompt) FROM tb_post_image i
+                                       WHERE i.post_id=p.id), NULL) AS prompts
+        FROM tb_post p
+        LEFT JOIN tb_post published ON published.id=p.id AND p.deleted=0 AND p.visibility='PUBLIC'
+        LEFT JOIN tb_user u ON u.id=published.author_id
+        WHERE p.search_version != p.indexed_version ORDER BY p.id LIMIT 200
+    </select>
+
+    <update id="indexed">
+        UPDATE tb_post SET indexed_version=search_version WHERE (id,search_version) IN
+        <foreach collection="docs" item="doc" open="(" separator="," close=")">(#{doc.id},#{doc.version})</foreach>
+    </update>
+
+    <update id="rebuild">
+        UPDATE tb_post SET indexed_version=0 WHERE indexed_version != 0
+    </update>
+</mapper>

@@ -23,22 +23,31 @@ public interface ImageTaskMapper extends BaseMapper<ImageTask> {
     int insertFreezeLedger(@Param("userId") long userId, @Param("taskId") long taskId,
                            @Param("points") int points, @Param("type") int type);
 
-    List<Long> findDispatchableTasks(@Param("timeout") int timeout);
+    boolean backlogFull(@Param("limit") int limit);
 
-    int reserveDispatch(@Param("id") long id, @Param("interval") int interval, @Param("timeout") int timeout);
+    List<ImageTask> findDispatchableTasks(@Param("timeout") int timeout, @Param("ids") List<Long> ids);
+
+    List<ImageTask> scheduledTasks();
+
+    int reserveDispatch(@Param("id") long id, @Param("interval") int interval, @Param("timeout") int timeout,
+                        @Param("version") long version);
 
     List<ImageTask> findExpiredTasks(@Param("timeout") int timeout);
 
-    int startTask(@Param("id") long id, @Param("timeout") int timeout);
+    int acquireWork(@Param("task") ImageTask task, @Param("lease") int lease, @Param("timeout") int timeout);
 
-    int claimSettlement(@Param("id") long id, @Param("timeout") int timeout, @Param("lease") int lease);
+    int markSubmitting(@Param("task") ImageTask task, @Param("timeout") int timeout);
 
-    int releaseSettlementClaim(@Param("id") long id);
-
-    int saveProviderTask(@Param("id") long id, @Param("providerTaskId") String providerTaskId,
+    int saveProviderTask(@Param("task") ImageTask task, @Param("providerTaskId") String providerTaskId,
                          @Param("interval") int interval);
 
-    int finishTask(@Param("id") long id, @Param("status") int status, @Param("timeout") int timeout,
+    int reschedule(@Param("task") ImageTask task, @Param("delay") int delay, @Param("failures") int failures);
+
+    int startTransfer(@Param("task") ImageTask task, @Param("timeout") int timeout, @Param("recovery") int recovery);
+
+    int fenceExpiredTransfer(ImageTask task);
+
+    int finishTask(@Param("task") ImageTask task, @Param("status") int status, @Param("timeout") int timeout,
                    @Param("resultRef") String resultRef, @Param("failureReason") String failureReason);
 
     int settlePoints(@Param("userId") long userId, @Param("points") int points,

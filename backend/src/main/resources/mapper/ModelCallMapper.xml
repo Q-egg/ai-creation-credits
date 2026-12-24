@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.aicreationcredits.mapper.ModelCallMapper">
+    <insert id="ensureDay">
+        INSERT INTO tb_model_budget (scope, budget_day) VALUES (#{scope}, #{day})
+        ON DUPLICATE KEY UPDATE used_calls = used_calls
+    </insert>
+
+    <update id="reserve">
+        UPDATE tb_model_budget SET used_calls = used_calls + 1
+        WHERE scope = #{scope} AND budget_day = #{day} AND used_calls &lt; #{limit}
+    </update>
+
+    <insert id="record">
+        INSERT INTO tb_model_call (call_id, scope, budget_day, user_id, task_id, state)
+        VALUES (#{id}, #{scope}, #{day}, #{userId}, #{taskId}, #{state})
+    </insert>
+
+    <update id="begin">
+        UPDATE tb_model_call SET state='UNKNOWN' WHERE call_id=#{id} AND state='RESERVED'
+    </update>
+
+    <update id="confirm">
+        UPDATE tb_model_call SET state='CONFIRMED' WHERE call_id=#{id} AND state='UNKNOWN'
+    </update>
+
+    <update id="release">
+        UPDATE tb_model_call c JOIN tb_model_budget b ON b.scope=c.scope AND b.budget_day=c.budget_day
+        SET c.state='RELEASED', b.used_calls=b.used_calls-1
+        WHERE c.call_id=#{id} AND b.used_calls>0
+          AND (c.state='RESERVED' OR (#{rejected} AND c.state='UNKNOWN'))
+    </update>
+</mapper>

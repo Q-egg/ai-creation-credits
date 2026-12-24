@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.aicreationcredits.mapper.ImageCleanupMapper">
+    <insert id="enqueue">
+        INSERT INTO tb_image_cleanup (bucket, object_key, source, content_hash, etag, created_at, due_at)
+        VALUES (#{bucket}, #{key}, #{source}, #{hash}, #{etag}, UTC_TIMESTAMP(3), TIMESTAMPADD(DAY, 1, UTC_TIMESTAMP(3)))
+        ON DUPLICATE KEY UPDATE id = id
+    </insert>
+
+    <!-- 按物理键核对所有用户。回收站、共享文件、结算前的上传和已确认单图均继续占用对象。 -->
+    <select id="referenced" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1 FROM tb_image_file f WHERE f.object_key = #{key} AND (
+                f.purged = 0
+                OR EXISTS (SELECT 1 FROM tb_image_task_reference r WHERE r.file_id = f.id)
+                OR EXISTS (SELECT 1 FROM tb_project_asset a WHERE a.asset_id = f.id)
+                OR EXISTS (SELECT 1 FROM tb_post_image i JOIN tb_post p ON p.id = i.post_id
+                           WHERE i.asset_id = f.id AND p.deleted = 0)
+                OR EXISTS (SELECT 1 FROM tb_credit_activity_participation a
+                           WHERE COALESCE(a.submitted_image_id, a.submitted_task_id) = f.id)
+            )
+        ) OR EXISTS (
+            SELECT 1 FROM tb_image_transfer x LEFT JOIN tb_image_task t ON t.id = x.task_id
+            WHERE x.object_key = #{key} AND (t.id IS NULL OR t.status IN (0,1,5)
+                OR (x.status = 2 AND NOT EXISTS (
+                    SELECT 1 FROM tb_image_file f WHERE f.task_id = x.task_id
+                        AND f.object_key = x.object_key AND f.purged = 1)))
+        ) OR EXISTS (
+            SELECT 1 FROM tb_image_task t WHERE t.result_ref = #{key} AND t.deleted = 0
+              AND NOT EXISTS (SELECT 1 FROM tb_image_file f WHERE f.task_id = t.id
+                              AND f.object_key = t.result_ref AND f.purged = 1)
+        )
+    </select>
+
+    <select id="due" resultType="com.aicreationcredits.entity.ImageCleanup">
+        SELECT * FROM tb_image_cleanup WHERE bucket = #{bucket} AND due_at &lt;= UTC_TIMESTAMP(3)
+        ORDER BY due_at, id LIMIT 30
+    </select>
+
+    <!-- 抢占时就安排重试，进程中断也能恢复。旧执行者不得清掉新一轮的记录。 -->
+    <update id="claim">
+        UPDATE tb_image_cleanup
+        SET due_at = TIMESTAMPADD(MINUTE, LEAST(60, 1 &lt;&lt; LEAST(attempts, 6)), UTC_TIMESTAMP(3)),
+            attempts = attempts + 1
+        WHERE id = #{id} AND attempts = #{attempts} AND due_at &lt;= UTC_TIMESTAMP(3)
+    </update>
+
+    <delete id="discard">
+        DELETE FROM tb_image_cleanup WHERE id = #{id} AND attempts = #{attempts} + 1
+    </delete>
+
+    <delete id="cancelUpload">
+        DELETE FROM tb_image_cleanup WHERE bucket = #{bucket} AND object_key = #{key} AND source = #{source}
+    </delete>
+</mapper>

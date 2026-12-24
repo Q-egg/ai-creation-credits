@@ -9,6 +9,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import org.apache.ibatis.annotations.Param;
 
 import java.util.List;
+import java.util.Optional;
 
 public interface ImageFileMapper extends BaseMapper<ImageFile> {
 
@@ -48,9 +49,19 @@ public interface ImageFileMapper extends BaseMapper<ImageFile> {
 
     int unlinkAssets(@Param("ids") List<Long> ids);
 
+    Optional<byte[]> thumbnail(@Param("key") String key);
+
+    List<ImageFile> missingThumbnails();
+
+    int claimThumbnail(@Param("key") String key);
+
+    int saveThumbnail(@Param("key") String key, @Param("data") byte[] data);
+
+    int pruneThumbnails();
+
     List<ImageFile> findPurges();
 
-    int finishPurge(@Param("id") long id, @Param("deleted") boolean deleted);
+    int finishPurge(@Param("id") long id);
 
     List<Long> findExpired();
 

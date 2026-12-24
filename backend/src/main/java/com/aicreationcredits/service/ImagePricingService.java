@@ -3,7 +3,6 @@ package com.aicreationcredits.service;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.crypto.digest.DigestUtil;
 import cn.hutool.json.JSONUtil;
-import com.aicreationcredits.client.PromptRewriteClient;
 import com.aicreationcredits.common.Result;
 import com.aicreationcredits.config.ImageGenerationProperties;
 import com.aicreationcredits.infra.RedisIdWorker;
@@ -28,7 +27,7 @@ public class ImagePricingService {
 
     private final MembershipsService memberships;
     private final ImageGenerationProperties properties;
-    private final PromptRewriteClient client;
+    private final PromptScores scores;
     private final ICreditsClaimService credits;
     private final StringRedisTemplate redis;
     private final RedisIdWorker ids;
@@ -57,14 +56,14 @@ public class ImagePricingService {
 
         // 来源为空表示新建，仅有来源表示整组重生成，同时有根任务表示补图。
         long userId = task.getUserId();
-        String parameters = JSONUtil.toJsonStr(new Object[]{modelCode, task.getAspectRatio(), task.getQuality(),
+        String parameters = JSONUtil.toJsonStr(new Object[]{scores.version(), modelCode, task.getAspectRatio(), task.getQuality(),
                 task.getImageCount(), task.getReferenceFileIds(), task.getReferencePoints(),
                 task.getRootTaskId(), task.getRetrySourceTaskId(), task.getRemixImageId(), prompt});
         String key = "image:estimate:" + userId + ":" + DigestUtil.sha256Hex(parameters);
         String cached = redis.opsForValue().get(key);
         if (estimating && cached == null) {
-            ImageEstimateVO quote = calculateWithScores(properties.resolveModel(modelCode).getCostPoints(),
-                    client.score(prompt), task);
+            ImageEstimateVO quote = calculateWithLevel(properties.resolveModel(modelCode).getCostPoints(),
+                    scores.level(userId, prompt), task);
             quote.setEstimateId(String.valueOf(ids.nextId("image:estimate")));
             quote.setModelCode(modelCode);
             // 并发询价只保留第一份，不延长已有报价。
@@ -112,8 +111,7 @@ public class ImagePricingService {
         return length <= 30 ? 1 : length <= 100 ? 2 : length <= 200 ? 3 : 4;
     }
 
-    static ImageEstimateVO calculateWithScores(int base, JsonNode scores, ImageTask task) {
-        Integer level = scoredLevel(scores);
+    static ImageEstimateVO calculateWithLevel(int base, Integer level, ImageTask task) {
         ImageEstimateVO quote = calculate(base, level == null ? byLength(task.getPrompt()) : level, task);
         quote.setFallbackPricing(level == null);
         return quote;

@@ -5,11 +5,11 @@ import com.aicreationcredits.config.TrafficProtection;
 import com.aicreationcredits.entity.ImageTask;
 import com.aicreationcredits.entity.ImageFile;
 import com.aicreationcredits.mapper.ImageFileMapper;
-import com.aicreationcredits.infra.RedisIdWorker;
-import com.aicreationcredits.service.ImageFileService;
+import com.aicreationcredits.service.ImageTransferService;
 import com.aicreationcredits.mapper.ImageTaskMapper;
 import com.aicreationcredits.service.ImageTaskSettlement;
 import com.aicreationcredits.service.PromptOptimizer;
+import com.aicreationcredits.service.ModelCalls;
 import com.aicreationcredits.client.ImageTaskStorage;
 import com.aicreationcredits.client.QwenImageClient;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -31,7 +31,6 @@ import static com.aicreationcredits.constants.ImageTaskConstants.*;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
@@ -44,16 +43,18 @@ class ImageTaskWorkerTest {
     private final ImageGenerationProperties properties = new ImageGenerationProperties();
     private final PromptOptimizer promptOptimizer = mock(PromptOptimizer.class);
     private final ImageFileMapper files = mock(ImageFileMapper.class);
-    private final ImageFileService fileService = mock(ImageFileService.class);
-    private final RedisIdWorker ids = mock(RedisIdWorker.class);
+    private final ImageTransferService transfers = mock(ImageTransferService.class);
+    private final ImageTaskSchedule schedule = mock(ImageTaskSchedule.class);
+    private final ImageTaskExecutors executors = mock(ImageTaskExecutors.class);
     private final TrafficProtection traffic = new TrafficProtection(new ObjectMapper());
-    private final ImageTaskWorker worker = new ImageTaskWorker(mapper, mock(TaskPublisher.class), properties,
-            client, storage, settlement, promptOptimizer, files,
-            fileService, ids, traffic, mock(ApplicationEventPublisher.class));
+    private final ModelCalls calls = mock(ModelCalls.class);
+    private final ImageTaskWorker worker = new ImageTaskWorker(mapper, properties, client, storage, settlement,
+            promptOptimizer, files, traffic, mock(ApplicationEventPublisher.class), transfers, schedule, executors, calls);
     private final ImageTask task = new ImageTask();
 
     @BeforeEach
     void setUp() {
+        traffic.initialize();
         properties.setBaseUrl("https://example.test");
         properties.setApiKey("test-key");
         properties.getOss().setEndpoint("https://oss-cn-beijing.aliyuncs.com");
@@ -66,39 +67,48 @@ class ImageTaskWorkerTest {
         task.setPrompt("窗台");
         task.setStatus(TASK_QUEUED);
         when(mapper.selectById(123L)).thenReturn(task);
+        when(mapper.acquireWork(any(), anyInt(), anyInt())).thenReturn(1);
+        when(calls.submit(any(), any())).thenAnswer(call -> {
+            call.getArgument(1, Runnable.class).run();
+            return true;
+        });
+        when(executors.execute(any(), any())).thenAnswer(call -> {
+            call.getArgument(1, Runnable.class).run();
+            return true;
+        });
     }
 
     @Test
     void upstreamFailuresKeepNewTasksQueuedWithoutBlockingExpiryRefunds() {
         traffic.getProvider().setFailuresToOpen(1);
+        traffic.initialize();
         task.setProviderModelName("selected-model");
-        when(mapper.startTask(123L, 300)).thenReturn(1);
         when(client.submit(anyString(), anyString(), anyInt(), anyString(), any()))
                 .thenThrow(new RestClientException("unavailable"));
         worker.process("123");
         worker.process("123");
-        verify(mapper).startTask(123L, 300);
+        verify(calls).submit(eq(task), any());
         verifyNoInteractions(settlement);
         when(mapper.findExpiredTasks(300)).thenReturn(List.of(task));
         worker.expireTasks();
-        verify(settlement).finish(eq(task), eq(TASK_TIMED_OUT), eq(List.of()), anyString());
+        verify(settlement).expire(task);
     }
 
     @Test
     void timedOutSubmissionWaitsForExpiryWithoutResubmitting() {
         task.setProviderModelName("selected-model");
-        when(mapper.startTask(123L, 300)).thenReturn(1);
         when(client.submit(anyString(), anyString(), anyInt(), anyString(), anyList()))
                 .thenThrow(new ResourceAccessException("response unavailable", new SocketTimeoutException()));
         worker.process("123");
-        task.setStatus(TASK_RUNNING);
-        worker.process("123");
+        task.setSubmittedAt(LocalDateTime.now(ZoneOffset.UTC));
+        worker.process("123:1");
+        verify(schedule).receipt(123L);
         verify(client).submit(anyString(), anyString(), anyInt(), anyString(), anyList());
         verify(client, never()).query(any());
         verifyNoInteractions(settlement);
         when(mapper.findExpiredTasks(300)).thenReturn(List.of(task));
         worker.expireTasks();
-        verify(settlement).finish(eq(task), eq(TASK_TIMED_OUT), eq(List.of()), anyString());
+        verify(settlement).expire(task);
     }
 
     @Test
@@ -108,33 +118,28 @@ class ImageTaskWorkerTest {
         when(client.query("provider-id"))
                 .thenThrow(new ResourceAccessException("timeout", new SocketTimeoutException()))
                 .thenReturn(completedTaskResult());
-        when(mapper.claimSettlement(anyLong(), anyInt(), anyInt())).thenReturn(1);
-        when(settlement.finish(eq(task), eq(TASK_SUCCEEDED), anyList(), isNull())).thenReturn(true);
+        when(transfers.begin(task, 1)).thenReturn(true);
         worker.process("123");
         verifyNoInteractions(settlement);
-        worker.process("123");
+        worker.process("123:1");
         verify(client, times(2)).query("provider-id");
         verify(client, never()).submit(anyString(), anyString(), anyInt(), anyString(), anyList());
-        verify(settlement).finish(eq(task), eq(TASK_SUCCEEDED), anyList(), isNull());
+        verify(transfers).receive(eq(task), any());
     }
 
     @Test
     void neverSubmitsWhenRewriteOutlivesTheTask() {
         task.setProviderModelName("selected-model");
-        when(mapper.startTask(123L, 300)).thenReturn(1);
-        when(promptOptimizer.optimize(123L, "窗台")).thenAnswer(call -> {
-            task.setCreateTime(LocalDateTime.now(ZoneOffset.UTC).minusSeconds(301));
-            return null;
-        });
+        doReturn(true).when(calls).submit(eq(task), any());
         worker.process("123");
+        verify(promptOptimizer).optimize(7L, 123L, "窗台");
         verifyNoInteractions(client);
-        verify(settlement).finish(eq(task), eq(TASK_TIMED_OUT), eq(List.of()), anyString());
+        verifyNoInteractions(settlement);
     }
 
     @Test
     void invalidReferenceReleasesPointsBeforeSubmission() {
         task.setProviderModelName("selected-model");
-        when(mapper.startTask(123L, 300)).thenReturn(1);
         when(files.findReferences(7L, 123L)).thenReturn(List.of(new ImageFile()));
         when(storage.sign(any(), any())).thenThrow(new RestClientException("签名失败"));
         worker.process("123");
@@ -145,14 +150,13 @@ class ImageTaskWorkerTest {
     @Test
     void dispatchesPinnedModelOnceAcrossDuplicateDeliveries() {
         task.setProviderModelName("selected-model");
-        when(mapper.startTask(123L, 300)).thenReturn(1, 0);
         when(client.submit("selected-model", "窗台", 1, "1024*1024", List.of())).thenReturn("provider-id");
 
         worker.process("123");
         worker.process("123");
 
         verify(client).submit("selected-model", "窗台", 1, "1024*1024", List.of());
-        verify(mapper).saveProviderTask(123L, "provider-id", 10);
+        verify(calls).accepted(task, "provider-id", 10);
     }
 
     @Test
@@ -160,15 +164,13 @@ class ImageTaskWorkerTest {
         task.setStatus(TASK_RUNNING);
         task.setProviderTaskId("provider-id");
         when(client.query("provider-id")).thenReturn(completedTaskResult());
-        when(mapper.claimSettlement(anyLong(), anyInt(), anyInt())).thenReturn(1);
-        when(settlement.finish(eq(task), eq(TASK_SUCCEEDED), anyList(), isNull())).thenReturn(true);
-
+        when(transfers.begin(task, 1)).thenReturn(true);
         worker.process("123");
-
-        org.mockito.InOrder order = inOrder(mapper, storage, settlement);
-        order.verify(mapper).claimSettlement(anyLong(), anyInt(), anyInt());
-        order.verify(storage).saveOutput(any(ImageFile.class), eq("https://example.test/image.png"), eq("2026-12-05 11:15:00"));
-        order.verify(settlement).finish(eq(task), eq(TASK_SUCCEEDED), argThat(images -> images.get(0).getId() == 123L), isNull());
+        org.mockito.InOrder order = inOrder(client, transfers);
+        order.verify(client).query("provider-id");
+        order.verify(transfers).begin(task, 1);
+        order.verify(transfers).receive(eq(task), any());
+        verifyNoInteractions(settlement);
     }
 
     @ParameterizedTest
@@ -183,36 +185,21 @@ class ImageTaskWorkerTest {
     }
 
     @Test
-    void keepsValidOutputsInOrderAcrossChoicesWhenOneDownloadFails() throws Exception {
+    void recoversReceiptAfterDatabaseFailureWithoutPayingTwice() {
+        task.setSubmittedAt(LocalDateTime.now(ZoneOffset.UTC));
         task.setStatus(TASK_RUNNING);
-        task.setImageCount(3);
-        task.setProviderTaskId("provider-id");
-        when(client.query("provider-id")).thenReturn(new ObjectMapper().readTree(
-                "{\"task_status\":\"SUCCEEDED\",\"choices\":["
-                        + "{\"message\":{\"content\":[{\"image\":\"bad\"},{\"image\":\"first\"}]}},"
-                        + "{\"message\":{\"content\":[{\"image\":\"second\"}]}}]}"));
-        when(mapper.claimSettlement(anyLong(), anyInt(), anyInt())).thenReturn(1);
-        when(ids.nextId(anyString())).thenReturn(456L);
-        doThrow(new RestClientException("下载失败")).when(storage).saveOutput(any(), eq("bad"), any());
-        when(settlement.finish(eq(task), eq(TASK_PARTIAL), anyList(), anyString())).thenReturn(true);
-
+        when(schedule.receipt(123L)).thenReturn("paid");
         worker.process("123");
-
-        verify(settlement).finish(eq(task), eq(TASK_PARTIAL), argThat(images -> images.size() == 2
-                && images.get(0).getId() == 123L && images.get(0).getOutputNo() == 1
-                && images.get(1).getId() == 456L && images.get(1).getOutputNo() == 2), eq("有 1 张未生成"));
-        verify(mapper, never()).releaseSettlementClaim(123L);
+        verifyNoInteractions(client);
+        verify(schedule).index(123L, 10);
     }
 
     @Test
-    void checksForOrphansWhenSettlementLosesToTimeout() throws Exception {
-        task.setStatus(TASK_RUNNING);
-        task.setProviderTaskId("provider-id");
-        when(client.query("provider-id")).thenReturn(completedTaskResult());
-        when(mapper.claimSettlement(anyLong(), anyInt(), anyInt())).thenReturn(1);
-        when(settlement.finish(eq(task), eq(TASK_SUCCEEDED), anyList(), isNull())).thenReturn(false);
-        worker.process("123");
-        verify(fileService).deleteIfUnused(argThat(file -> file.getId() == 123L));
+    void refundsStillRunWhenProviderConfigurationIsMissing() {
+        properties.setApiKey("");
+        when(mapper.findExpiredTasks(300)).thenReturn(List.of(task));
+        worker.expireTasks();
+        verify(settlement).expire(task);
     }
 
     @Test
@@ -220,33 +207,22 @@ class ImageTaskWorkerTest {
         task.setStatus(TASK_RUNNING);
         task.setProviderTaskId("provider-id");
         when(client.query("provider-id")).thenReturn(completedTaskResult());
-        when(mapper.claimSettlement(anyLong(), anyInt(), anyInt())).thenReturn(0);
-
         worker.process("123");
-
-        verifyNoInteractions(storage);
-        verify(settlement).finish(task, TASK_TIMED_OUT, List.of(), "生图超时，冻结点数已退回");
-        verify(settlement, never()).finish(eq(task), eq(TASK_SUCCEEDED), any(), any());
+        verify(transfers).begin(task, 1);
+        verify(transfers, never()).receive(any(), any());
+        verifyNoInteractions(storage, settlement);
     }
 
     @Test
-    void releasesClaimWhenUploadFails() throws Exception {
-        task.setStatus(TASK_RUNNING);
-        task.setProviderTaskId("provider-id");
-        when(client.query("provider-id")).thenReturn(completedTaskResult());
-        when(mapper.claimSettlement(anyLong(), anyInt(), anyInt())).thenReturn(1);
-        doThrow(new RestClientException("OSS 不可用")).when(storage).saveOutput(any(), any(), any());
-
-        worker.process("123");
-
-        verify(mapper).releaseSettlementClaim(123L);
-        verifyNoInteractions(settlement);
+    void oldMessageCannotAdvanceNewerStage() {
+        task.setWorkVersion(3);
+        worker.process("123:2");
+        verifyNoInteractions(executors, client, settlement);
     }
 
     @Test
     void releasesCreditsWithoutCallingQwenWhenOssIsMissing() {
         properties.getOss().setBucket("");
-        when(mapper.startTask(123L, 300)).thenReturn(1);
 
         worker.process("123");
 
@@ -257,8 +233,7 @@ class ImageTaskWorkerTest {
     @Test
     void submitsOptimizedPromptButKeepsOriginalOnTask() {
         task.setProviderModelName("selected-model");
-        when(mapper.startTask(123L, 300)).thenReturn(1);
-        when(promptOptimizer.optimize(123L, "窗台")).thenReturn("暮色中的木质窗台特写，暖光斜照，浅景深");
+        when(promptOptimizer.optimize(7L, 123L, "窗台")).thenReturn("暮色中的木质窗台特写，暖光斜照，浅景深");
         when(client.submit("selected-model", "暮色中的木质窗台特写，暖光斜照，浅景深", 1, "1024*1024", List.of())).thenReturn("provider-id");
 
         worker.process("123");
@@ -271,22 +246,20 @@ class ImageTaskWorkerTest {
     @Test
     void fallsBackToOriginalPromptWhenRewriteFails() {
         task.setProviderModelName("selected-model");
-        when(mapper.startTask(123L, 300)).thenReturn(1);
-        when(promptOptimizer.optimize(123L, "窗台")).thenReturn(null);
+        when(promptOptimizer.optimize(7L, 123L, "窗台")).thenReturn(null);
         when(client.submit("selected-model", "窗台", 1, "1024*1024", List.of())).thenReturn("provider-id");
 
         worker.process("123");
 
         verify(client).submit("selected-model", "窗台", 1, "1024*1024", List.of());
-        verify(mapper).saveProviderTask(123L, "provider-id", 10);
+        verify(calls).accepted(task, "provider-id", 10);
     }
 
     @Test
     void rewritesAgainForEachRetryTask() {
         task.setProviderModelName("selected-model");
-        when(mapper.startTask(anyLong(), anyInt())).thenReturn(1);
-        when(promptOptimizer.optimize(123L, "窗台")).thenReturn("第一次改写");
-        when(promptOptimizer.optimize(456L, "窗台")).thenReturn("第二次改写");
+        when(promptOptimizer.optimize(7L, 123L, "窗台")).thenReturn("第一次改写");
+        when(promptOptimizer.optimize(7L, 456L, "窗台")).thenReturn("第二次改写");
         when(client.submit(anyString(), anyString(), anyInt(), anyString(), anyList())).thenReturn("provider-1", "provider-2");
 
         worker.process("123");

@@ -317,6 +317,8 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
                         .update();
             }
 
+            if (nickName != null) getBaseMapper().refreshAuthorPosts(userId);
+
             if (updateInfo) {
                 if (userInfoService.getById(userId) == null) {
                     userInfoService.save(new UserInfo().setUserId(userId).setCity(city).setCover(cover)

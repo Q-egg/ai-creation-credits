@@ -14,6 +14,8 @@ import org.springframework.test.web.client.MockRestServiceServer;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClientException;
 
+import java.io.ByteArrayOutputStream;
+import java.io.OutputStream;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -152,7 +154,9 @@ class QwenImageClientTest {
                 .andExpect(headerDoesNotExist("Authorization"))
                 .andRespond(withSuccess(image, MediaType.IMAGE_PNG));
 
-        assertArrayEquals(image, client.download(imageUrl));
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        client.download(imageUrl, output);
+        assertArrayEquals(image, output.toByteArray());
         server.verify();
     }
 
@@ -163,7 +167,17 @@ class QwenImageClientTest {
         server.expect(requestTo(imageUrl)).andExpect(method(HttpMethod.GET))
                 .andRespond(withSuccess(image, MediaType.IMAGE_JPEG));
 
-        assertArrayEquals(image, client.download(imageUrl));
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        client.download(imageUrl, output);
+        assertArrayEquals(image, output.toByteArray());
+        server.verify();
+    }
+
+    @Test
+    void rejectsOversizedResultEvenWithoutContentLength() {
+        String url = "https://dashscope-a717.oss-accelerate.aliyuncs.com/result.png";
+        server.expect(requestTo(url)).andRespond(withSuccess(new byte[24 * 1024 * 1024 + 1], MediaType.IMAGE_PNG));
+        assertThrows(ProviderFailure.class, () -> client.download(url, OutputStream.nullOutputStream()));
         server.verify();
     }
 }

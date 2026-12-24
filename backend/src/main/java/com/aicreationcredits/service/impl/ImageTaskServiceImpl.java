@@ -9,7 +9,11 @@ import com.aicreationcredits.dto.ImageTaskDTO;
 import com.aicreationcredits.entity.ImageFile;
 import com.aicreationcredits.entity.ImageTask;
 import com.aicreationcredits.entity.ImageTaskReference;
+import com.aicreationcredits.entity.ImageTransfer;
+import com.aicreationcredits.mapper.ImageTransferMapper;
 import com.aicreationcredits.infra.RedisIdWorker;
+import com.aicreationcredits.infra.Transactions;
+import com.aicreationcredits.mq.ImageTaskSchedule;
 import com.aicreationcredits.mapper.ImageFileMapper;
 import com.aicreationcredits.mapper.PostMapper;
 import com.aicreationcredits.mapper.ImageTaskMapper;
@@ -17,6 +21,7 @@ import com.aicreationcredits.service.IImageTaskService;
 import com.aicreationcredits.service.IProjectsService;
 import com.aicreationcredits.service.ImagePricingService;
 import com.aicreationcredits.service.ImageTaskSettlement;
+import com.aicreationcredits.service.ModelCalls;
 import com.aicreationcredits.utils.IdUtils;
 import com.aicreationcredits.utils.UserHolder;
 import com.aicreationcredits.vo.ImageEstimateVO;
@@ -60,6 +65,9 @@ public class ImageTaskServiceImpl extends ServiceImpl<ImageTaskMapper, ImageTask
     private ImageFileMapper files;
 
     @Resource
+    private ImageTransferMapper transfers;
+
+    @Resource
     private PostMapper posts;
 
     @Resource
@@ -67,6 +75,12 @@ public class ImageTaskServiceImpl extends ServiceImpl<ImageTaskMapper, ImageTask
 
     @Resource
     private IProjectsService projectsService;
+
+    @Resource
+    private ImageTaskSchedule schedule;
+
+    @Resource
+    private ModelCalls modelCalls;
 
     @Override
     public Result<ImageEstimateVO> estimate(ImageTaskDTO dto) {
@@ -94,14 +108,16 @@ public class ImageTaskServiceImpl extends ServiceImpl<ImageTaskMapper, ImageTask
         long userId = UserHolder.getUser().getId();
         Long available = getBaseMapper().lockAvailablePoints(userId);
         // 先匹配原始请求字节。重发已受理请求不依赖报价有效期、会员或消息当前状态。
-        ImageTask existing = getBaseMapper().selectOne(new QueryWrapper<ImageTask>().eq("user_id", userId)
-                .apply("CAST(request_id AS BINARY) = CAST({0} AS BINARY)", dto.getRequestId()));
-        if (existing != null) {
+        List<ImageTask> matches = getBaseMapper().selectList(new QueryWrapper<ImageTask>().eq("user_id", userId)
+                .apply("CAST(request_id AS BINARY) = CAST({0} AS BINARY)", dto.getRequestId()).last("LIMIT 2"));
+        if (matches.size() > 1) return Result.fail("历史请求编号冲突，请联系管理员核对");
+        if (!matches.isEmpty()) {
+            ImageTask existing = matches.get(0);
             return sameRequest(existing, dto, action, sourceTaskId)
                     ? Result.ok(new ImageTaskVO(existing)) : Result.fail("请求 ID 已用于其他生图参数");
         }
 
-        if (traffic.getProvider().isOpen()) {
+        if (traffic.getProvider().isOpen() || traffic.getQueries().isOpen()) {
             return Result.fail("生图服务暂不可用，请稍后重试");
         }
         ImageTask task = new ImageTask();
@@ -134,6 +150,9 @@ public class ImageTaskServiceImpl extends ServiceImpl<ImageTaskMapper, ImageTask
             return Result.fail("可用点数不足");
         }
 
+        if (getBaseMapper().backlogFull(imageGenerationProperties.getMaxPendingTasks())) {
+            return Result.fail("生图任务积压，请稍后再试");
+        }
         long taskId = redisIdWorker.nextId(IMAGE_TASK_ID_PREFIX);
         task.setId(taskId);
         task.setCostPoints(cost);
@@ -141,6 +160,7 @@ public class ImageTaskServiceImpl extends ServiceImpl<ImageTaskMapper, ImageTask
         task.setStatus(TASK_QUEUED);
         task.setProviderModelName(model.getModelName());
 
+        if (!modelCalls.admit(task)) return Result.fail("模型调用额度不足，请稍后重试");
         if (getBaseMapper().freezePoints(userId, cost) != 1 || !save(task)
                 || getBaseMapper().insertFreezeLedger(userId, taskId, cost, LEDGER_FREEZE) != 1) {
             throw new IllegalStateException("生图任务提交失败，taskId=" + taskId);
@@ -155,6 +175,7 @@ public class ImageTaskServiceImpl extends ServiceImpl<ImageTaskMapper, ImageTask
             }
             files.retainUploads(userId, ids);
         }
+        Transactions.afterCommit(() -> schedule.index(taskId, 0));
         return Result.ok(new ImageTaskVO(task));
     }
 
@@ -321,7 +342,12 @@ public class ImageTaskServiceImpl extends ServiceImpl<ImageTaskMapper, ImageTask
         if (id == null) {
             return Result.fail("生图任务 ID 无效");
         }
-        long userId = UserHolder.getUser().getId();
+        return detail(UserHolder.getUser().getId(), id);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Result<ImageTaskVO.Detail> detail(long userId, long id) {
         List<ImageTask> tasks = getBaseMapper().queryAttempts(userId, id, null);
         if (tasks.isEmpty()) {
             return Result.fail("生图任务不存在");
@@ -330,7 +356,9 @@ public class ImageTaskServiceImpl extends ServiceImpl<ImageTaskMapper, ImageTask
         task.setReferenceFileIds(referenceIds(id));
         List<ImageTaskVO.Image> images = files.findOutputs(userId, List.of(id)).stream()
                 .map(ImageTaskVO.Image::new).collect(toList());
-        return Result.ok(new ImageTaskVO.Detail(task, images));
+        int received = task.getStatus() == TASK_SETTLING
+                ? (int) transfers.list(id).stream().filter(p -> p.getStatus() == ImageTransfer.SAVED).count() : 0;
+        return Result.ok(new ImageTaskVO.Detail(task, images, received));
     }
 
     @Override

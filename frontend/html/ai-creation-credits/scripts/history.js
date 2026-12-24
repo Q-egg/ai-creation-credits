@@ -1,4 +1,4 @@
-import { api, user, publishable, albums, events, pretty, savePhoto } from './store.js';
+import { api, user, publishable, albums, events, pretty, savePhoto, showOriginal } from './store.js';
 import { quote, generate, costFor } from './generation.js';
 import {
   $,
@@ -186,6 +186,7 @@ function detail(id, editing = false, i = 0) {
  <div class="inspector">${heading}${editing ? editor : thumb + prompt + details}<footer>${actions}</footer></div></div>`,
     'viewer'
   );
+  if (t.keys[i]) showOriginal($('#pop .poster img'), t.keys[i]);
   if (editing) updatePrice();
 }
 const readDraft = () => ({

@@ -29,7 +29,17 @@ class CreditClaimTaskTest {
     private final CreditClaimMessage message = new CreditClaimMessage(42, 3, 1, 20, 1, 999);
 
     @Test
+    void unavailablePendingSetDoesNotPublishOrReleaseStock() {
+        when(redis.execute(any(org.springframework.data.redis.core.script.RedisScript.class),
+                anyList(), anyString(), anyString(), anyString()))
+                .thenThrow(new org.springframework.dao.QueryTimeoutException("Redis unavailable"));
+        task.retryPendingClaims();
+        verifyNoInteractions(rabbit, claims);
+    }
+
+    @Test
     void publishesOnlyAfterTheSqlCommit() {
+        traffic.initialize();
         TransactionSynchronizationManager.initSynchronization();
         try {
             task.publishAfterCommit(message);
@@ -44,6 +54,7 @@ class CreditClaimTaskTest {
     @Test
     void brokerFaultOpensTheCircuitWithoutDeletingPendingClaims() {
         traffic.getBroker().setFailuresToOpen(1);
+        traffic.initialize();
         doThrow(new AmqpException("offline")).when(rabbit).convertAndSend(ORDER_EXCHANGE, CREDIT_CLAIM_KEY, message);
         task.publishAfterCommit(message);
         task.publishAfterCommit(message);
@@ -56,6 +67,7 @@ class CreditClaimTaskTest {
     @SuppressWarnings("unchecked")
     void missingRedisPendingEntryIsRestoredOnlyOnce() {
         ZSetOperations<String,String> queue = mock(ZSetOperations.class);
+        traffic.initialize();
         when(redis.opsForZSet()).thenReturn(queue);
         when(claims.staleClaims(eq(0L), any(), eq(CREDIT_CLAIM_RETRY_BATCH_SIZE))).thenReturn(List.of(message));
         when(queue.addIfAbsent(eq(CREDIT_CLAIM_PENDING_KEY), eq(message.pendingMember()), anyDouble()))

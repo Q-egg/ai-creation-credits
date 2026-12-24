@@ -65,6 +65,18 @@ const publicImage = (path) =>
     ? path
     : '';
 const safeImage = (k) => photos[k] || publicImage(k) || (/^(blob:)/.test(k) ? k : '');
+// 列表只取缩略图。详情先显示现有预览，切图后丢弃迟到的原图响应。
+function showOriginal(node, key) {
+  const preview = safeImage(key);
+  node.src = preview;
+  const path = assetFor(key)?.imageUrl || (/^a\d+$/.test(key) && '/api/assets/' + key.slice(1) + '/image');
+  if (!path || workMap.has(key)) return;
+  image(path)
+    .then((url) => {
+      if (node.isConnected && node.getAttribute('src') === preview) node.src = url;
+    })
+    .catch(() => {});
+}
 async function loadContent() {
   const data = await api('/content/public');
   replace(
@@ -290,7 +302,7 @@ async function works() {
   const privateFiles = new Map(images.filter((a) => !a.contentId).map((a) => [a.assetId, a.imageUrl]));
   for (const a of all) if (a.contentId && workMap.has(assetKey(a))) privateFiles.delete(a.assetId);
   const loaded = await Promise.all(
-    Array.from(privateFiles, async ([id, url]) => ['a' + id, await image(url).catch(() => null)])
+    Array.from(privateFiles, async ([id, url]) => ['a' + id, await image(url + '?thumb=true').catch(() => null)])
   );
   if (version !== libraryVersion) return;
   for (const [key, url] of loaded) if (url) photos[key] = url;
@@ -389,6 +401,7 @@ export {
   cats,
   events,
   safeImage,
+  showOriginal,
   publicImage,
   workFor,
   assetFor,

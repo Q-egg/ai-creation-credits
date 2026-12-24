@@ -17,8 +17,8 @@ public class FeedController {
     private final FeedService feed;
 
     @GetMapping("/public/feed")
-    public Result<List<PostVO>> list(FeedQuery query) {
-        return Result.ok(feed.list(query));
+    public Result<List<PostVO>> list(FeedQuery query, @CookieValue(value = "zxVisitor", defaultValue = "") String visitor) {
+        return Result.ok(feed.list(query, visitor));
     }
 
     @GetMapping("/public/search")

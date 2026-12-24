@@ -10,6 +10,7 @@ import com.aicreationcredits.entity.ImageFile;
 import com.aicreationcredits.mapper.ImageFileMapper;
 import com.aicreationcredits.entity.ImageTask;
 import com.aicreationcredits.infra.RedisIdWorker;
+import com.aicreationcredits.mq.ImageTaskSchedule;
 import com.aicreationcredits.mapper.ImageTaskMapper;
 import com.aicreationcredits.service.impl.ImageTaskServiceImpl;
 import com.aicreationcredits.utils.UserHolder;
@@ -31,9 +32,11 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 import static com.aicreationcredits.constants.ImageTaskConstants.TASK_RUNNING;
+import static com.aicreationcredits.constants.ImageTaskConstants.TASK_FAILED;
 import static com.aicreationcredits.constants.ImageTaskConstants.TASK_SUCCEEDED;
 import static com.aicreationcredits.constants.RedisConstants.IMAGE_TASK_ID_PREFIX;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -51,13 +54,17 @@ class ImageTaskServiceTest {
     private final ImageTaskMapper mapper = mock(ImageTaskMapper.class);
     private final ImageFileMapper files = mock(ImageFileMapper.class);
     private final ImageTaskStorage storage = mock(ImageTaskStorage.class);
-    private final ImageFileService downloads = new ImageFileService(files, storage, null, null, null);
+    private final ImageFileService downloads = new ImageFileService(files, storage, null, null, null, null, null);
     private final RedisIdWorker ids = mock(RedisIdWorker.class);
     private final ImageGenerationProperties properties = new ImageGenerationProperties();
     private final ImageTaskServiceImpl service = new ImageTaskServiceImpl();
 
     @BeforeEach
     void setUp() {
+        ModelCalls calls = mock(ModelCalls.class);
+        when(calls.admit(any())).thenReturn(true);
+        ReflectionTestUtils.setField(service, "modelCalls", calls);
+        ReflectionTestUtils.setField(service, "schedule", mock(ImageTaskSchedule.class));
         ReflectionTestUtils.setField(service, "traffic", new TrafficProtection(new ObjectMapper()));
         ReflectionTestUtils.setField(service, "pricing", pricing);
         ReflectionTestUtils.setField(service, "baseMapper", mapper);
@@ -99,17 +106,6 @@ class ImageTaskServiceTest {
         assertEquals(12, result.get("total").asInt());
         assertEquals(15, result.get("imageTotal").asInt());
         assertEquals("排序方式错误", service.queryImageHistory("8", "wrong", 1, 10).getErrorMsg());
-    }
-
-    @Test
-    void cleanupRetainsTheRetryMarkerUntilStorageConfirmsDeletion() {
-        ImageFile file = succeededTask();
-        when(files.findPurges()).thenReturn(List.of(file));
-        when(storage.delete(file)).thenReturn(false, true);
-        downloads.cleanPurged();
-        verify(files).finishPurge(file.getId(), false);
-        downloads.cleanPurged();
-        verify(files).finishPurge(file.getId(), true);
     }
 
     @Test
@@ -235,7 +231,7 @@ class ImageTaskServiceTest {
         source.setId(101L);
         source.setRootTaskId(100L);
         when(pricing.quote(any(), eq(false))).thenReturn(Result.ok(ImagePricingService.calculate(30, 2, original)));
-        when(mapper.selectOne(any())).thenReturn(null, source);
+        when(mapper.selectOne(any())).thenReturn(source);
         when(mapper.queryAttempts(7, null, List.of(100L))).thenReturn(List.of(original, source));
         when(mapper.lockAvailablePoints(7)).thenReturn(1000L);
         when(ids.nextId(IMAGE_TASK_ID_PREFIX)).thenReturn(91003L);
@@ -263,9 +259,33 @@ class ImageTaskServiceTest {
     }
 
     @Test
+    void rejectsBacklogBeforeFreezingPoints() {
+        configureProvider();
+        ImageTask source = retrySource(TASK_FAILED);
+        when(mapper.selectOne(any())).thenReturn(source);
+        when(mapper.queryAttempts(7, null, List.of(100L))).thenReturn(List.of(source));
+        when(pricing.quote(any(), eq(false))).thenReturn(Result.ok(ImagePricingService.calculate(30, 1, source)));
+        when(mapper.lockAvailablePoints(7)).thenReturn(1000L);
+        when(mapper.backlogFull(properties.getMaxPendingTasks())).thenReturn(true);
+
+        Result<ImageTaskVO> result = service.submitImageTask(request(), "REGENERATE", "100");
+
+        assertEquals("生图任务积压，请稍后再试", result.getErrorMsg());
+        verify(mapper, org.mockito.Mockito.never()).freezePoints(eq(7L), anyInt());
+    }
+
+    @Test
+    void ambiguousLegacyRequestDoesNotCreateAnotherTask() {
+        when(mapper.selectList(any())).thenReturn(List.of(new ImageTask(), new ImageTask()));
+        Result<ImageTaskVO> result = service.submitImageTask(request(), "RETRY", "100");
+        assertFalse(result.getSuccess());
+        assertTrue(result.getErrorMsg().contains("历史请求编号冲突"));
+    }
+
+    @Test
     void retryRejectsPendingTask() {
         ImageTask source = retrySource(TASK_RUNNING);
-        when(mapper.selectOne(any())).thenReturn(null, source);
+        when(mapper.selectOne(any())).thenReturn(source);
 
         Result<ImageTaskVO> result = service.submitImageTask(request(), "RETRY", "100");
 
@@ -277,7 +297,7 @@ class ImageTaskServiceTest {
         ImageTask source = retrySource(TASK_SUCCEEDED);
         ImageTask newer = retrySource(TASK_SUCCEEDED);
         newer.setId(124L);
-        when(mapper.selectOne(any())).thenReturn(null, source);
+        when(mapper.selectOne(any())).thenReturn(source);
         when(mapper.queryAttempts(7, null, List.of(100L))).thenReturn(List.of(source, newer));
 
         Result<ImageTaskVO> result = service.submitImageTask(request(), "RETRY", "100");

@@ -97,12 +97,16 @@ public class CreditClaimTask {
     @Scheduled(fixedDelay = CREDIT_CLAIM_RETRY_INTERVAL_MILLIS)
     public void retryPendingClaims() {
         long now = System.currentTimeMillis();
-        List<?> members = stringRedisTemplate.execute(RETRY, Collections.singletonList(CREDIT_CLAIM_PENDING_KEY),
-                Long.toString(now - CREDIT_CLAIM_RETRY_AFTER_MILLIS), Long.toString(now),
-                Integer.toString(CREDIT_CLAIM_RETRY_BATCH_SIZE));
-        if (members == null) {
+        List<?> members;
+        try {
+            members = stringRedisTemplate.execute(RETRY, Collections.singletonList(CREDIT_CLAIM_PENDING_KEY),
+                    Long.toString(now - CREDIT_CLAIM_RETRY_AFTER_MILLIS), Long.toString(now),
+                    Integer.toString(CREDIT_CLAIM_RETRY_BATCH_SIZE));
+        } catch (DataAccessException unavailable) {
+            log.warn("领取待投递集合暂不可用，等待下轮补投");
             return;
         }
+        if (members == null) return;
         for (Object member : members) {
             try {
                 publish(CreditClaimMessage.fromPendingMember(member.toString()));

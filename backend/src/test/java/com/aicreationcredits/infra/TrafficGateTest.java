@@ -9,48 +9,46 @@ import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicLong;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class TrafficGateTest {
-    private final AtomicLong now = new AtomicLong();
-
     @Test
-    void limitsInFlightWithoutConsumingAnotherTokenAndRefillsAtTheConfiguredRate() {
-        TrafficGate gate = new TrafficGate(2, 1, now::get);
+    void limitsConcurrencyAndCanRollbackRuleChanges() {
+        TrafficProtection traffic = new TrafficProtection(new ObjectMapper());
+        traffic.initialize();
+        traffic.apply(Map.of("images.concurrency", 1));
+        TrafficGate gate = traffic.getImages();
         TrafficGate.Permit first = gate.tryEnter();
+        assertNotNull(first);
         assertNull(gate.tryEnter());
         first.finish(false);
-        gate.tryEnter().finish(false);
-        assertNull(gate.tryEnter());
-        now.set(TimeUnit.MILLISECONDS.toNanos(499));
-        assertNull(gate.tryEnter());
-        now.set(TimeUnit.MILLISECONDS.toNanos(500));
-        gate.tryEnter().finish(false);
-        assertNull(gate.tryEnter());
+        traffic.apply(Map.of());
+        first = gate.tryEnter();
+        TrafficGate.Permit second = gate.tryEnter();
+        assertNotNull(second);
+        second.finish(false);
+        first.finish(false);
     }
 
     @Test
-    void anOldSuccessCannotCloseTheCircuitAndOnlyOneProbeCanEnter() {
-        TrafficGate gate = new TrafficGate(20, 5, now::get);
-        gate.setFailuresToOpen(2);
-        TrafficGate.Permit delayed = gate.tryEnter();
+    void failureOpensCircuitAndSuccessfulProbeRestoresIt() throws Exception {
+        TrafficProtection traffic = new TrafficProtection(new ObjectMapper());
+        traffic.initialize();
+        traffic.apply(Map.of("score.failures", 2, "score.cooldown", 1));
+        TrafficGate gate = traffic.getScore();
         gate.tryEnter().finish(true);
         gate.tryEnter().finish(true);
-        delayed.finish(false);
         assertTrue(gate.isOpen());
         assertNull(gate.tryEnter());
-        now.addAndGet(TimeUnit.SECONDS.toNanos(10));
-        TrafficGate.Permit firstProbe = gate.tryEnter();
+        Thread.sleep(1100);
+        TrafficGate.Permit probe = gate.tryEnter();
+        assertNotNull(probe);
         assertNull(gate.tryEnter());
-        firstProbe.finish(true);
-        assertTrue(gate.isOpen());
-        now.addAndGet(TimeUnit.SECONDS.toNanos(10));
-        gate.tryEnter().finish(false);
+        probe.finish(false);
         assertFalse(gate.isOpen());
-        assertNotNull(gate.tryEnter());
+        gate.tryEnter().finish(false);
     }
 
     @Test
@@ -58,6 +56,7 @@ class TrafficGateTest {
         ObjectMapper json = new ObjectMapper();
         TrafficProtection traffic = new TrafficProtection(json);
         traffic.getClaims().setFailuresToOpen(1);
+        traffic.initialize();
         TrafficInterceptor guard = new TrafficInterceptor(traffic.getClaims(), json);
         MockHttpServletRequest request = new MockHttpServletRequest("POST","/credits/activities/5/claims");
         MockHttpServletResponse response = new MockHttpServletResponse();
@@ -68,6 +67,6 @@ class TrafficGateTest {
         assertFalse(guard.preHandle(new MockHttpServletRequest("POST", request.getRequestURI()), response, this));
         assertFalse(json.readTree(response.getContentAsByteArray()).path("success").asBoolean(true));
         assertTrue(guard.preHandle(new MockHttpServletRequest("GET","/image-tasks"), response, this));
-        assertNotNull(traffic.getImages().tryEnter());
+        traffic.getImages().tryEnter().finish(false);
     }
 }

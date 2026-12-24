@@ -88,8 +88,17 @@ public class ImageTaskVO {
         private final int releasedPoints;
         private final String imageUrl;
 
-        public Detail(ImageTask task, List<Image> images) {
+        private final int processed;
+        private final String stage;
+        private final long version;
+
+        public Detail(ImageTask task, List<Image> images, int received) {
             super(task, task, images);
+            int state = task.getStatus();
+            stage = state == TASK_QUEUED ? "queued" : state == TASK_RUNNING ? "generating"
+                    : state == TASK_SETTLING ? "receiving" : "settled";
+            processed = state == TASK_SETTLING ? received : images.size();
+            version = ImageTaskProgressVO.version(task.getWorkVersion(), state, processed);
             referencePoints = task.getReferencePoints();
             deductedPoints = task.getDeductedPoints();
             releasedPoints = getStatus() <= TASK_RUNNING ? 0 : task.getCostPoints() - deductedPoints;

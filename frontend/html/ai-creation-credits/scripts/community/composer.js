@@ -1,4 +1,4 @@
-import { library, cats, safeImage } from '../store.js';
+import { library, cats, safeImage, showOriginal } from '../store.js';
 import { esc, I, toast, draw, route } from '../ui.js';
 import { community, layer, run, confirmAction, emptyState, shortDate } from './common.js';
 import { chooseVisibility, visibilityNames } from './visibility.js';
@@ -231,6 +231,7 @@ export function publish(keys, draft, post, openPrivacy = false) {
             current ? '图片已失效' : '请添加图片',
             current ? '移除后可重新选择' : '从我的资产选择作品'
           )) + (form.images.length > 1 ? `<span>${index + 1} / ${form.images.length}</span>` : '');
+    if (asset) showOriginal(find('.compose-preview img'), asset.key);
     strip.innerHTML =
       form.images
         .map(({ assetId }, i) => {

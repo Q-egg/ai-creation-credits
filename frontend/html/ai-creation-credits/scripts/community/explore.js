@@ -21,7 +21,13 @@ export function mountDiscover(doc) {
     filters = doc.querySelector('.topics');
   const tray = get('suggestions'),
     people = get('creators'),
-    end = get('moreResults');
+    end = get('moreResults'),
+    bottom = get('feedEnd');
+  const refresh = get('refreshFeed'),
+    back = get('backToTop'),
+    notice = get('feedNotice'),
+    retry = notice.querySelector('button');
+  const pageSize = 20;
   const categories = [
     '推荐',
     '人像写真',
@@ -37,24 +43,41 @@ export function mountDiscover(doc) {
     category = 0,
     rows = [],
     authors = [];
-  let current = 0,
+  let snapshot,
+    current = 0,
     running = false,
     next = false,
     version = 0,
     timer,
+    noticeTimer,
     size;
   const isSearch = () => active === 'SEARCH' || active === 'PEOPLE';
-  const mode = () => (isSearch() ? ['SEARCH', 'PEOPLE'] : ['FOLLOWING', 'DISCOVER']);
+  const channels = () => (isSearch() ? ['SEARCH', 'PEOPLE'] : ['FOLLOWING', 'DISCOVER']);
   const more = new win.IntersectionObserver(
     (entries) => {
-      if (entries.some((e) => e.isIntersecting) && next && !running) load();
+      if (entries.some((e) => e.isIntersecting)) load();
     },
     { rootMargin: '400px' }
   );
 
+  function updateBack() {
+    const remaining = doc.documentElement.scrollHeight - win.innerHeight - win.scrollY;
+    // 尚可续页时，当前页末尾只是加载点，避免追加作品后按钮闪现又消失。
+    const atEnd = !next && remaining <= 10;
+    back.hidden = win.scrollY <= 0 || (win.scrollY < win.innerHeight && !atEnd);
+  }
+
+  function feedback(message, failed = false) {
+    clearTimeout(noticeTimer);
+    notice.querySelector('span').textContent = message;
+    retry.hidden = !failed;
+    notice.hidden = false;
+    noticeTimer = setTimeout(() => (notice.hidden = true), failed ? 4300 : 1500);
+  }
+
   function controls() {
     const labels = { SEARCH: '作品', PEOPLE: '用户', FOLLOWING: '关注', DISCOVER: '发现' };
-    tabs.innerHTML = mode()
+    tabs.innerHTML = channels()
       .map((t) => `<button data-tab="${t}" aria-pressed="${active === t}">${labels[t]}</button>`)
       .join('');
     filters.hidden = active !== 'DISCOVER';
@@ -93,54 +116,83 @@ export function mountDiscover(doc) {
       bindPeople(main, rows);
     } else wall(main, rows);
     end.hidden = !next;
+    bottom.hidden = next || !rows.length;
+    updateBack();
     if (next) {
       more.unobserve(end);
       more.observe(end);
     }
   }
 
-  async function load(reset = false) {
-    if (!reset && (running || !next)) return;
-    if (reset) {
+  async function load(mode = 'more') {
+    const first = mode !== 'more';
+    const refreshing = mode === 'refresh';
+    if (!first && (running || !next)) return;
+    if (refreshing && refresh.disabled) return;
+    if (first) {
       version++;
+      tray.hidden = notice.hidden = true;
+      refresh.disabled = true;
+      refresh.setAttribute('aria-busy', String(refreshing));
+    }
+    if (mode === 'reset') {
       current = 0;
       next = false;
       rows = [];
       main.innerHTML = '';
       main.onclick = null;
-      end.hidden = true;
+      end.hidden = bottom.hidden = back.hidden = true;
       controls();
       win.scrollTo(0, 0);
     }
     const batch = version;
+    const page = first ? 1 : current + 1;
+    const token = first ? crypto.randomUUID() : snapshot;
     running = true;
     try {
-      const params = new URLSearchParams({ current: current + 1, size: 20 });
+      const params = new URLSearchParams({ current: page, size: pageSize });
       if (isSearch()) params.set('keyword', query);
       if (active === 'FOLLOWING') params.set('tab', 'FOLLOWING');
-      if (active === 'DISCOVER' && category) params.set('category', categories[category]);
+      if (active === 'DISCOVER') {
+        if (category) params.set('category', categories[category]);
+        params.set('snapshot', token);
+        if (!first && rows.length) params.set('after', rows[rows.length - 1].id);
+      }
       const [list, updates] = await Promise.all([
         community((active === 'PEOPLE' ? '/public/users?' : '/public/feed?') + params),
-        active === 'FOLLOWING' && reset ? allPages(peoplePath(user.id, 'UPDATES')) : null,
+        active === 'FOLLOWING' && first ? allPages(peoplePath(user.id, 'UPDATES')) : null,
       ]);
       if (version !== batch) return;
       if (updates) {
         authors = updates;
         controls();
       }
-      next = list.length === 20;
+      // 手动刷新成功后才替换列表和游标，失败仍可在原位置继续翻页。
+      if (refreshing) {
+        const same =
+          list.length === Math.min(rows.length, pageSize) && list.every((row, i) => row.id === rows[i].id);
+        feedback(same && !isSearch() ? '暂时没有新作品' : '已刷新');
+        rows = [];
+        win.scrollTo(0, 0);
+      }
+      snapshot = token;
+      next = list.length === pageSize;
       const seen = new Set(rows.map((item) => item.id));
       rows.push(...list.filter((row) => !seen.has(row.id)));
-      current++;
+      current = page;
       paint();
     } catch (err) {
       if (batch !== version) return;
+      if (refreshing && current) return feedback('刷新失败，已保留原列表', true);
       if (!current)
         main.innerHTML = emptyState(I.refresh, err.message, '', '<button id="retry">重新加载</button>');
-      if (get('retry')) get('retry').onclick = () => load(true);
+      if (get('retry')) get('retry').onclick = () => load('reset');
       else report(err);
     } finally {
-      if (batch === version) running = false;
+      if (batch === version) {
+        running = refresh.disabled = false;
+        refresh.removeAttribute('aria-busy');
+      }
     }
   }
 
@@ -152,17 +204,19 @@ export function mountDiscover(doc) {
       input.value = query = '';
       category = 0;
     }
-    load(true);
+    load('reset');
   }
   tabs.onclick = (e) => {
     const tab = e.target.closest('[data-tab]')?.dataset.tab;
-    if (tab) switchTo(tab);
+    if (tab === active) load('refresh');
+    else if (tab) switchTo(tab);
   };
   filters.onclick = (e) => {
     const cat = e.target.closest('[data-cat]')?.dataset.cat;
     if (cat != null) {
+      if (+cat === category) return load('refresh');
       category = +cat;
-      load(true);
+      load('reset');
     }
   };
   people.onclick = (e) => {
@@ -170,6 +224,13 @@ export function mountDiscover(doc) {
     if (id) window.app.social.goUser(id);
   };
   end.onclick = () => load();
+  refresh.onclick = retry.onclick = () => load('refresh');
+  back.onclick = () =>
+    win.scrollTo({
+      top: 0,
+      behavior: win.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+    });
+  win.addEventListener('scroll', updateBack, { passive: true });
 
   const localKey = 'zx.guest.search';
   async function suggestions() {
@@ -237,6 +298,7 @@ export function mountDiscover(doc) {
   });
   win.addEventListener('resize', () => {
     if (rows.length && size !== win.innerWidth) paint();
+    else updateBack();
   });
   events.addEventListener('post-reaction', ({ detail: { post, kind } }) => {
     if (kind === 'DISMISS') {
@@ -271,7 +333,7 @@ export function mountDiscover(doc) {
       active = position.active;
       input.value = query = position.query;
       category = position.category;
-      await load(true);
+      await load('reset');
     }
     const batch = version;
     while (batch === version && current < position.pages && next && !running) {
@@ -285,6 +347,7 @@ export function mountDiscover(doc) {
     win.scrollTo(0, position.scroll);
   };
   win.isFollowing = () => active === 'FOLLOWING';
+  win.revisitHome = () => (active === 'DISCOVER' ? load('refresh') : switchTo('DISCOVER'));
   let pendingTopic;
   get('topics').onclick = (event) => {
     const tag = event.target.closest('[data-topic]')?.dataset.topic;
@@ -295,7 +358,7 @@ export function mountDiscover(doc) {
     else window.app.navigate('home');
   };
   win.activate = () => {
-    if (!pendingTopic) return load(true);
+    if (!pendingTopic) return load('reset');
     active = 'SEARCH';
     search(pendingTopic, true);
     pendingTopic = '';

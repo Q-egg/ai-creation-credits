@@ -5,15 +5,20 @@
         <include refid="com.aicreationcredits.mapper.PostMapper.accessible"/>
         <if test="query.category != null and query.category != ''">AND p.category = #{query.category}</if>
         <if test="query.keyword != null and query.keyword != ''">
-            AND (INSTR(p.title, #{query.keyword}) OR INSTR(p.body, #{query.keyword})
-              OR INSTR(p.topics, #{query.keyword}) OR INSTR(u.nick_name, #{query.keyword})
-              OR (p.show_prompt = 1 AND EXISTS (SELECT 1 FROM tb_post_image i
-                  WHERE i.post_id = p.id AND INSTR(i.display_prompt, #{query.keyword}))))
+            <foreach collection="query.terms" item="term">
+                AND (INSTR(p.title, #{term}) OR INSTR(p.body, #{term}) OR INSTR(p.topics, #{term})
+                  OR INSTR(u.nick_name, #{term}) OR (p.show_prompt = 1 AND EXISTS (
+                      SELECT 1 FROM tb_post_image i WHERE i.post_id=p.id AND INSTR(i.display_prompt, #{term}))))
+            </foreach>
         </if>
         <choose>
             <when test="query.tab == 'DISCOVER'">
                 <if test="query.keyword == null or query.keyword == ''">
                     AND p.visibility IN ('PUBLIC','EXCEPT')
+                    <if test="query.viewerKey != null">
+                        AND NOT EXISTS (SELECT 1 FROM tb_post_view v
+                                        WHERE v.post_id=p.id AND v.viewer=#{query.viewerKey})
+                    </if>
                     AND NOT EXISTS (SELECT 1 FROM tb_post_reaction r WHERE r.post_id = p.id
                                     AND r.user_id = #{viewer} AND r.kind = 'DISMISS')
                 </if>
@@ -28,31 +33,54 @@
         </choose>
     </sql>
 
-    <!-- 三路只取前 n 个编号，混排并去重后才加载卡片和作者。热度按作品年龄衰减。 -->
+    <sql id="signals">
+        SELECT user_id, post_id, CASE kind WHEN 'DISMISS' THEN -12 WHEN 'SAVE' THEN 4 ELSE 2 END AS weight
+        FROM tb_post_reaction
+        <if test="_parameter != null">WHERE user_id=#{viewer}</if>
+        UNION ALL
+        SELECT CAST(SUBSTRING(viewer,2) AS UNSIGNED), post_id, 1 FROM tb_post_view WHERE viewer LIKE 'u%'
+        <if test="_parameter != null">AND viewer=CONCAT('u',#{viewer})</if>
+        UNION ALL
+        SELECT m.user_id, i.post_id, 6 FROM tb_post_remix m JOIN tb_post_image i ON i.id=m.image_id
+        WHERE m.completed_at IS NOT NULL
+        <if test="_parameter != null">AND m.user_id=#{viewer}</if>
+    </sql>
+    <sql id="interestWeights">
+        SELECT s.user_id, p.category, SUM(s.weight) AS weight FROM signals s JOIN tb_post p ON p.id=s.post_id
+        WHERE p.deleted=0 GROUP BY s.user_id,p.category
+    </sql>
+    <sql id="heatScore">
+        (1 + like_count + save_count * 2 + remix_count * 4 + LOG(views + 1))
+        / POW(2 + GREATEST(0, TIMESTAMPDIFF(HOUR, published_at, UTC_TIMESTAMP())) / 24, 0.8)
+    </sql>
+    <sql id="activity">
+        <include refid="com.aicreationcredits.mapper.PostMapper.counts"/>,
+        (SELECT COUNT(*) FROM tb_post_view v WHERE v.post_id=p.id) AS views
+    </sql>
+    <select id="heat" resultType="com.aicreationcredits.mapper.FeedMapper$Candidate">
+        SELECT id, <include refid="heatScore"/> AS heat FROM (
+            SELECT p.id, p.published_at, <include refid="activity"/>
+            FROM tb_post p WHERE p.deleted=0 AND p.visibility IN ('PUBLIC','EXCEPT')
+        ) stats
+    </select>
+    <select id="interests" resultType="com.aicreationcredits.mapper.FeedMapper$Interest">
+        WITH signals AS (<include refid="signals"/>) <include refid="interestWeights"/>
+    </select>
+    <select id="visible" resultType="com.aicreationcredits.mapper.FeedMapper$Candidate">
+        SELECT p.id,p.category FROM tb_post p JOIN tb_user u ON u.id=p.author_id
+        WHERE <include refid="eligible"/> ORDER BY p.published_at DESC,p.id DESC
+    </select>
+
+    <!-- 缓存缺失时使用同一套权重和热度公式回源。 -->
     <select id="candidates" resultType="com.aicreationcredits.mapper.FeedMapper$Candidate">
-        WITH signals AS (
-            SELECT post_id, CASE kind WHEN 'DISMISS' THEN -12 WHEN 'SAVE' THEN 4 ELSE 2 END AS weight
-            FROM tb_post_reaction WHERE user_id = #{viewer}
-            UNION ALL
-            SELECT post_id, 1 FROM tb_post_view WHERE viewer = CONCAT('u', #{viewer})
-            UNION ALL
-            SELECT i.post_id, 6 FROM tb_post_remix m JOIN tb_post_image i ON i.id = m.image_id
-            WHERE m.user_id = #{viewer} AND m.completed_at IS NOT NULL
-        ), interests AS (
-            SELECT p.category, SUM(s.weight) AS value_sum FROM signals s JOIN tb_post p ON p.id = s.post_id
-            WHERE p.deleted = 0 GROUP BY p.category
-        ), candidates AS (
-            SELECT p.id, p.published_at, COALESCE(a.value_sum, 0) AS affinity,
-                   <include refid="com.aicreationcredits.mapper.PostMapper.counts"/>,
-                   (SELECT COUNT(*) FROM tb_post_view v WHERE v.post_id = p.id) AS views
+        WITH signals AS (<include refid="signals"/>), interests AS (<include refid="interestWeights"/>), candidates AS (
+            SELECT p.id, p.published_at, COALESCE(a.weight, 0) AS affinity, <include refid="activity"/>
             FROM tb_post p JOIN tb_user u ON u.id = p.author_id
             LEFT JOIN interests a ON a.category = p.category
             WHERE <include refid="eligible"/>
         ), scored AS (
             SELECT id, published_at, affinity,
-                   (1 + like_count + save_count * 2 + remix_count * 4 + LOG(views + 1))
-                    / POW(2 + GREATEST(0, TIMESTAMPDIFF(HOUR, published_at, UTC_TIMESTAMP())) / 24, 0.8)
-                    / IF(affinity &lt; 0, 4, 1) AS heat
+                   <include refid="heatScore"/> / IF(affinity &lt; 0, 4, 1) AS heat
             FROM candidates
         ), ranked AS (
             SELECT id, affinity,
@@ -61,7 +89,7 @@
                    ROW_NUMBER() OVER (ORDER BY published_at DESC, id DESC) AS new_rank
             FROM scored
         )
-        SELECT * FROM ranked WHERE LEAST(personal_rank, hot_rank, new_rank) &lt;= #{n}
+        SELECT * FROM ranked
     </select>
 
     <sql id="selection">
@@ -77,7 +105,10 @@
               AND history.kind = #{query.tab}
         </if>
         WHERE <include refid="eligible"/>
-        <if test="ids != null">AND p.id IN <include refid="selection"/></if>
+        <if test="ids != null">
+            AND (p.id IN <include refid="selection"/>
+            <if test="query.keyword != ''">OR p.visibility != 'PUBLIC' OR p.search_version != p.indexed_version</if>)
+        </if>
         ORDER BY
         <choose>
             <when test="ids != null">
@@ -90,7 +121,7 @@
             <when test="query.tab == 'SAVE' or query.tab == 'LIKE'">history.created_at DESC,</when>
         </choose>
         p.published_at DESC, p.id DESC
-        <if test="ids == null">LIMIT #{offset}, #{query.size}</if>
+        <if test="ids == null or query.keyword != ''">LIMIT #{offset}, #{query.size}</if>
     </select>
 
     <select id="recent" resultType="string">

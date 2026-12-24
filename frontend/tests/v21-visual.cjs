@@ -95,10 +95,18 @@ async function layout(browser, width, height) {
   const doc = page.frames().find((f) => f.url().endsWith('/home.html'));
   await check(page, doc, '发现', [
     '#search',
+    '#refreshFeed',
     '[data-tab=DISCOVER]',
     '[data-tab=FOLLOWING]',
     '.work-tile .tile-like',
   ]);
+  await doc.evaluate(() => scrollTo(0, document.documentElement.scrollHeight));
+  await doc.waitForFunction(() => window.feedPosition().pages > 1);
+  await doc.evaluate(() => scrollTo(0, innerHeight + 1));
+  await home.locator('#backToTop').waitFor();
+  await check(page, doc, '首页悬浮按钮', ['#backToTop', '#refreshFeed']);
+  await home.locator('#backToTop').click();
+  await doc.waitForFunction(() => scrollY === 0);
   await home.locator('#search').focus();
   await find(home, '#suggestions .trending').waitFor();
   await home.locator('#search').press('Escape');
@@ -182,7 +190,7 @@ async function run() {
       console.log('已检查 ' + w + ' × ' + h);
     }
     assert.deepEqual(failures, []);
-    console.log('通过 · 8 个视口，发现、关注、作品、作者、主页、发布、谁可以看、消息列表和对话共 72 组布局');
+    console.log('通过 · 8 个视口，发现、首页悬浮按钮、关注、作品、作者、主页、发布、谁可以看、消息列表和对话共 80 组布局');
   } finally {
     await browser.close();
   }

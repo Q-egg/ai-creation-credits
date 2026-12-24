@@ -385,6 +385,10 @@ document.addEventListener('click', async (e) => {
   if (!node || node.disabled || node.dataset.pending) return;
   const a = node.dataset.act;
   if (pop.contains(node)) hidePopup();
+  if (a === 'home' && route.path === 'home' && !document.body.classList.contains('prior-dialog')) {
+    hidePopup();
+    return frames.get('home')?.contentWindow.revisitHome?.();
+  }
   if (Object.hasOwn(views, a) || Object.hasOwn(names, a)) return go(a);
   if (!Object.hasOwn(commands, a)) return;
   node.dataset.pending = '1';

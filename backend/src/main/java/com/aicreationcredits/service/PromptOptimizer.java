@@ -15,16 +15,17 @@ public class PromptOptimizer {
 
     private final PromptRewriteProperties properties;
     private final PromptRewriteClient client;
+    private final ModelCalls calls;
 
     // 只有改写超时才重试一次；返回 null 时由消费者使用用户的原文。
-    public String optimize(long taskId, String original) {
+    public String optimize(long userId, long taskId, String original) {
         if (StrUtil.isBlank(original) || !properties.isEnabled() || !properties.isConfigured()) {
             return null;
         }
         for (int attempt = 1; attempt <= 2; attempt++) {
             long start = System.nanoTime();
             try {
-                String text = cleanup(client.rewritePrompt(original));
+                String text = cleanup(calls.text("rewrite", userId, taskId, () -> client.rewritePrompt(original)));
                 if (text == null) {
                     log.warn("提示词改写结果无效，回退原文，taskId={}，attempt={}，elapsedMs={}",
                             taskId, attempt, (System.nanoTime() - start) / 1_000_000);

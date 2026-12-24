@@ -121,14 +121,43 @@
         DELETE FROM tb_project_asset WHERE asset_id IN <include refid="assetIds"/>
     </delete>
 
+    <select id="thumbnail" resultType="_byte[]">
+        SELECT jpeg FROM tb_image_thumbnail WHERE object_key = #{key}
+    </select>
+
+    <select id="missingThumbnails" resultType="com.aicreationcredits.entity.ImageFile">
+        SELECT f.id, f.object_key, f.task_id, f.output_no, f.storage_id FROM tb_image_file f
+        WHERE f.task_id IS NOT NULL AND f.purged = 0
+          AND (f.object_key LIKE 'image/%' OR f.object_key LIKE 'gallery/%')
+          AND CHAR_LENGTH(f.object_key) &lt;= 160
+          AND NOT EXISTS (SELECT 1 FROM tb_image_thumbnail h WHERE h.object_key = f.object_key)
+        ORDER BY f.create_time DESC, f.id DESC LIMIT 12
+    </select>
+
+    <insert id="claimThumbnail">
+        INSERT IGNORE INTO tb_image_thumbnail (object_key, retry_at)
+        VALUES (#{key}, TIMESTAMPADD(MINUTE, 10, UTC_TIMESTAMP(3)))
+    </insert>
+
+    <update id="saveThumbnail">
+        UPDATE tb_image_thumbnail SET jpeg = #{data}, retry_at = NULL WHERE object_key = #{key}
+    </update>
+
+    <delete id="pruneThumbnails">
+        DELETE FROM tb_image_thumbnail
+        WHERE retry_at &lt;= UTC_TIMESTAMP(3) OR NOT EXISTS (
+            SELECT 1 FROM tb_image_file f WHERE f.object_key = tb_image_thumbnail.object_key AND f.purged = 0
+        ) LIMIT 50
+    </delete>
+
     <select id="findPurges" resultType="com.aicreationcredits.entity.ImageFile">
-        SELECT id, object_key FROM tb_image_file
+        SELECT id, task_id, output_no, storage_id, object_key FROM tb_image_file
         WHERE purged = 1 AND purge_due &lt;= UTC_TIMESTAMP(3) ORDER BY purge_due, id LIMIT 50
     </select>
 
     <update id="finishPurge">
         UPDATE tb_image_file
-        SET purge_due = IF(#{deleted}, NULL, TIMESTAMPADD(MINUTE, 1, UTC_TIMESTAMP(3)))
+        SET purge_due = NULL
         WHERE id = #{id} AND purged = 1 AND purge_due IS NOT NULL
     </update>
 

@@ -20,6 +20,7 @@ public class PromptRewriteProperties {
     private String model = "deepseek-v4.1-flash-1017";
     /** 读超时上限。worker 消费并发只有 2，不要设置过大。 */
     private int timeoutSeconds = 8;
+    private String scoreVersion = "1";
     /** 改写结果字符上限，超长截断，防止超出 prompt 列长度。 */
     private int maxOutputChars = 1000;
     /** 可选：覆盖默认系统提示词，留空则用 PromptRewriteConstants 里的模板。 */

@@ -16,6 +16,8 @@ public interface IImageTaskService extends IService<ImageTask> {
 
     Result<ImageTaskVO.Detail> queryImageTask(String taskId);
 
+    Result<ImageTaskVO.Detail> detail(long userId, long taskId);
+
     Result<Void> cancelQueuedTask(String taskId);
 
     Result<List<ImageTaskVO.Message>> queryImageHistory(String projectId, String sort, int current, int size);

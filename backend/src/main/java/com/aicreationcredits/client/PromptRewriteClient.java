@@ -12,7 +12,6 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
-import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
 
 @Slf4j
@@ -45,7 +44,7 @@ public class PromptRewriteClient {
         long start = System.nanoTime();
         try {
             return objectMapper.readTree(complete(system, original, 0));
-        } catch (RestClientException | JsonProcessingException e) {
+        } catch (JsonProcessingException e) {
             log.warn("提示词评分失败，按长度估价，elapsedMs={}，error={}",
                     (System.nanoTime() - start) / 1_000_000, ProviderFailure.describe(e));
             return null;

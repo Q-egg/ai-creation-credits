@@ -1,0 +1,95 @@
+# 在仓库根目录执行 docker compose -f frontend/compose.yaml up
+# 仅供本机体验。数据库和生成的图片随演示环境销毁。
+name: zaoxiang-demo
+services:
+  db:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: zx_v2
+      MYSQL_ROOT_PASSWORD: zx_v2_test_only
+    tmpfs:
+      - /var/lib/mysql
+    volumes:
+      - ../backend/src/main/resources/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ../迭代版本/V2.0/本地示例数据.sql:/docker-entrypoint-initdb.d/02-studio.sql:ro
+      - ../迭代版本/V2.1/本地社区示例.sql:/docker-entrypoint-initdb.d/03-community.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=$$MYSQL_ROOT_PASSWORD mysql -h127.0.0.1 -uroot zx_v2 -e 'SELECT 1 FROM tb_post LIMIT 1'"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+
+  redis:
+    image: redis:8
+
+  broker:
+    image: rabbitmq:4-management
+    environment:
+      RABBITMQ_DEFAULT_USER: zx_v2
+      RABBITMQ_DEFAULT_PASS: zx_v2_test_only
+      RABBITMQ_DEFAULT_VHOST: zx_v2
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_running"]
+      interval: 5s
+      timeout: 10s
+      retries: 24
+
+  api:
+    image: maven:3.9-eclipse-temurin-21
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      broker:
+        condition: service_healthy
+    working_dir: /demo
+    volumes:
+      - maven-repo:/root/.m2/repository
+      - ../backend/pom.xml:/build/backend/pom.xml:ro
+      - ../backend/src/main:/build/backend/src/main:ro
+      - ./html/ai-creation-credits/imgs:/build/frontend/html/ai-creation-credits/imgs:ro
+      - ./tests/fixtures/isolated.yaml:/demo/application-dev.yaml:ro
+      - ./tests/fixtures/V2IT.java:/demo/V2IT.java:ro
+    environment:
+      SERVER_ADDRESS: 0.0.0.0
+      SPRING_DATASOURCE_URL: jdbc:mysql://db:3306/zx_v2?useSSL=false&serverTimezone=UTC&allowPublicKeyRetrieval=true
+      SPRING_REDIS_HOST: redis
+      SPRING_REDIS_PORT: 6379
+      SPRING_RABBITMQ_HOST: broker
+      SPRING_RABBITMQ_PORT: 5672
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        mvn -B -ntp -f /build/backend/pom.xml -Dmaven.test.skip=true clean package
+        jar xf /build/backend/target/*.jar BOOT-INF
+        javac -proc:none -cp 'BOOT-INF/classes:BOOT-INF/lib/*' V2IT.java
+        exec java -cp '.:BOOT-INF/classes:BOOT-INF/lib/*' V2IT
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:18081/content/public"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10m
+
+  web:
+    image: nginx:stable-alpine
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:18180:8080"
+    volumes:
+      - ./html:/usr/share/nginx/html:ro
+      - ./conf/nginx.conf:/etc/nginx/demo.conf:ro
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        sed 's/host\.docker\.internal:8081/api:18081/g' /etc/nginx/demo.conf > /etc/nginx/nginx.conf
+        echo '造相演示已就绪 http://127.0.0.1:18180/'
+        exec nginx -g 'daemon off;'
+
+volumes:
+  maven-repo:

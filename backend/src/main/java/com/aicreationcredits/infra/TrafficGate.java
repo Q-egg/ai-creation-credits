@@ -1,81 +1,77 @@
 package com.aicreationcredits.infra;
 
+import com.alibaba.csp.sentinel.Entry;
+import com.alibaba.csp.sentinel.SphU;
+import com.alibaba.csp.sentinel.Tracer;
+import com.alibaba.csp.sentinel.slots.block.BlockException;
+import com.alibaba.csp.sentinel.slots.block.degrade.DegradeRule;
+import com.alibaba.csp.sentinel.slots.block.degrade.circuitbreaker.CircuitBreaker;
+import com.alibaba.csp.sentinel.slots.block.degrade.circuitbreaker.EventObserverRegistry;
+import com.alibaba.csp.sentinel.slots.block.flow.FlowRule;
 import lombok.Getter;
 import lombok.Setter;
 
-import java.util.concurrent.TimeUnit;
-import java.util.function.LongSupplier;
+import java.util.List;
+import java.util.Map;
 
-/** 单实例令牌桶，最多积累一秒额度。仅在进出时更新状态，业务调用期间不持锁。 */
+import static com.alibaba.csp.sentinel.slots.block.RuleConstant.*;
+
+@Getter
 public class TrafficGate {
-    private final LongSupplier clock;
-    @Getter @Setter private int qps;
-    @Getter @Setter private int concurrency;
-    @Getter @Setter private int failuresToOpen = 5;
-    @Getter @Setter private int cooldownSeconds = 10;
+    private final String name;
+    @Setter private int qps;
+    @Setter private int concurrency;
+    @Setter private int failuresToOpen = 5;
+    @Setter private int cooldownSeconds = 10;
+    private volatile long retryAt;
 
-    private double tokens;
-    private long lastRefill;
-    private int running;
-    private int failures;
-    private long retryAt;
-    private boolean probing;
-    private long generation;
-
-    public TrafficGate(int qps, int concurrency) {
-        this(qps, concurrency, System::nanoTime);
-    }
-
-    TrafficGate(int qps, int concurrency, LongSupplier clock) {
+    public TrafficGate(String name, int qps, int concurrency) {
+        this.name = name;
         this.qps = qps;
         this.concurrency = concurrency;
-        this.clock = clock;
-        tokens = Double.POSITIVE_INFINITY; // 第一次进入时按绑定后的 QPS 装满桶。
-        lastRefill = clock.getAsLong();
     }
 
-    public synchronized boolean isOpen() {
-        return probing || (failures >= failuresToOpen && clock.getAsLong() - retryAt < 0);
+    public void rules(Map<String, Integer> overrides, List<FlowRule> flows, List<DegradeRule> breakers) {
+        flows.add(new FlowRule(name).setGrade(FLOW_GRADE_QPS).setCount(overrides.getOrDefault(name + ".qps", qps)));
+        flows.add(new FlowRule(name).setGrade(FLOW_GRADE_THREAD)
+                .setCount(overrides.getOrDefault(name + ".concurrency", concurrency)));
+        int failures = overrides.getOrDefault(name + ".failures", failuresToOpen);
+        // Sentinel 异常计数超过阈值才打开。对外配置用触发熔断的第 N 次失败。
+        breakers.add(new DegradeRule(name).setGrade(DEGRADE_GRADE_EXCEPTION_COUNT).setCount(failures - 0.5)
+                .setMinRequestAmount(failures).setStatIntervalMs(10000)
+                .setTimeWindow(overrides.getOrDefault(name + ".cooldown", cooldownSeconds)));
     }
 
-    public synchronized Permit tryEnter() {
-        if (running >= concurrency || isOpen()) {
+    public void observe() {
+        EventObserverRegistry.getInstance().addStateChangeObserver("zx." + name, (from, to, rule, value) -> {
+            if (name.equals(rule.getResource())) {
+                retryAt = to == CircuitBreaker.State.CLOSED ? 0 : System.currentTimeMillis() + rule.getTimeWindow() * 1000L;
+            }
+        });
+    }
+
+    public boolean isOpen() {
+        return System.currentTimeMillis() < retryAt;
+    }
+
+    public Permit tryEnter() {
+        try {
+            return new Permit(SphU.entry(name));
+        } catch (BlockException blocked) {
             return null;
         }
-        long now = clock.getAsLong();
-        tokens = Math.min(qps, tokens + (now - lastRefill) * (double) qps / 1_000_000_000);
-        lastRefill = now;
-        if (tokens < 1) {
-            return null;
-        }
-        tokens--;
-        running++;
-        probing = failures >= failuresToOpen;
-        return new Permit(generation);
     }
 
-    public final class Permit {
-        private final long entered;
+    public static final class Permit {
+        private final Entry entry;
 
-        private Permit(long entered) {
-            this.entered = entered;
+        private Permit(Entry entry) {
+            this.entry = entry;
         }
 
         public void finish(boolean dependencyFailed) {
-            synchronized (TrafficGate.this) {
-                running--;
-                // 熔断前已在执行的请求不能改变探测结果。
-                if (entered != generation) {
-                    return;
-                }
-                probing = false;
-                if (!dependencyFailed) {
-                    failures = 0;
-                } else if (++failures >= failuresToOpen) {
-                    retryAt = clock.getAsLong() + TimeUnit.SECONDS.toNanos(cooldownSeconds);
-                    generation++;
-                }
-            }
+            if (dependencyFailed) Tracer.traceEntry(new IllegalStateException(entry.getResourceWrapper().getName()), entry);
+            entry.exit();
         }
     }
 }

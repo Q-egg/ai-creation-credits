@@ -58,7 +58,7 @@ class ImagePricingServiceTest {
         ImageTask task = new ImageTask();
         task.setPrompt("🌸".repeat(100));
 
-        ImageEstimateVO quote = ImagePricingService.calculateWithScores(50, null, task);
+        ImageEstimateVO quote = ImagePricingService.calculateWithLevel(50, null, task);
 
         assertTrue(quote.isFallbackPricing());
         assertEquals(2, quote.getComplexityLevel());
@@ -70,7 +70,7 @@ class ImagePricingServiceTest {
         ImageTask task = new ImageTask();
         task.setPrompt("光".repeat(101));
 
-        ImageEstimateVO quote = ImagePricingService.calculateWithScores(50, json.readTree(raw), task);
+        ImageEstimateVO quote = ImagePricingService.calculateWithLevel(50, ImagePricingService.scoredLevel(json.readTree(raw)), task);
 
         assertTrue(quote.isFallbackPricing());
         assertEquals(3, quote.getComplexityLevel());
@@ -81,7 +81,7 @@ class ImagePricingServiceTest {
         ImageTask task = new ImageTask();
         task.setPrompt("雨夜");
 
-        ImageEstimateVO quote = ImagePricingService.calculateWithScores(50, json.readTree("[3,4,3,4,0]"), task);
+        ImageEstimateVO quote = ImagePricingService.calculateWithLevel(50, ImagePricingService.scoredLevel(json.readTree("[3,4,3,4,0]")), task);
 
         assertFalse(quote.isFallbackPricing());
         assertEquals(4, quote.getComplexityLevel());

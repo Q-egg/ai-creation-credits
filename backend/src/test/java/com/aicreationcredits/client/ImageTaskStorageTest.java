@@ -1,38 +1,48 @@
 package com.aicreationcredits.client;
 
 import com.aicreationcredits.config.ImageGenerationProperties;
+import com.aicreationcredits.entity.ImageCleanup;
 import com.aicreationcredits.entity.ImageFile;
-
-import javax.imageio.ImageIO;
-import java.awt.image.BufferedImage;
-import java.io.ByteArrayOutputStream;
+import com.aicreationcredits.entity.ImageTransfer;
 import com.aliyun.oss.ClientException;
 import com.aliyun.oss.OSS;
 import com.aliyun.oss.OSSException;
 import com.aliyun.oss.model.LifecycleRule;
+import com.aliyun.oss.model.ListObjectsV2Request;
+import com.aliyun.oss.model.ListObjectsV2Result;
+import com.aliyun.oss.model.OSSObjectSummary;
 import com.aliyun.oss.model.OSSObject;
 import com.aliyun.oss.model.ObjectMetadata;
 import com.aliyun.oss.model.SetBucketLifecycleRequest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 import org.springframework.util.StreamUtils;
 import org.springframework.web.client.RestClientException;
 
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.Path;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Date;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -41,6 +51,22 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class ImageTaskStorageTest {
+    @TempDir Path temp;
+
+    private void download(QwenImageClient client, String url, byte[] image) {
+        doAnswer(call -> {
+            call.<OutputStream>getArgument(1).write(image);
+            return null;
+        }).when(client).download(eq(url), any());
+    }
+
+    private void expectPut(OSS oss, byte[] image) {
+        doAnswer(call -> {
+            assertArrayEquals(image, StreamUtils.copyToByteArray(call.getArgument(2)));
+            return null;
+        }).when(oss).putObject(anyString(), anyString(), any(InputStream.class), any(ObjectMetadata.class));
+    }
+
     @Test
     void galleryFilesCanBeReadButNeverDeletedFromOssOrUsedAsObjectKeys() throws Exception {
         OSS oss = mock(OSS.class);
@@ -50,7 +76,7 @@ class ImageTaskStorageTest {
         ImageTaskStorage.StoredImage result = storage.readWithMetadata(file);
         assertEquals("image/webp", result.getContentType());
         assertEquals(result.getContentLength(), result.getResource().contentLength());
-        assertTrue(storage.delete(file));
+        assertThrows(IllegalArgumentException.class, () -> storage.delete(file.getObjectKey()));
         assertThrows(RestClientException.class, () -> storage.sign(file, new java.util.Date()));
         file.setObjectKey("gallery/spring/../../application.yml");
         assertNull(storage.readWithMetadata(file));
@@ -76,17 +102,34 @@ class ImageTaskStorageTest {
         task.setCreateTime(LocalDateTime.of(2026, 12, 4, 15, 59));
         String downloadedUrl = "https://example.test/image.png";
         byte[] image = image("png");
-        when(qwen.download(downloadedUrl)).thenReturn(image);
+        download(qwen, downloadedUrl, image);
+        expectPut(oss, image);
 
-        storage.saveOutput(task, downloadedUrl, "2026-12-05 00:01:00");
-        String key = task.getObjectKey();
+        ImageTransfer part = new ImageTransfer();
+        part.setTaskId(task.getId());
+        part.setSourceNo(1);
+        part.setFileId(task.getId());
+        Path data = temp.resolve("output");
+        storage.downloadOutput(part, downloadedUrl, "2026-12-05 00:01:00", data);
+        storage.uploadOutput(part, data);
+        String key = part.getObjectKey();
 
         assertEquals("image/2026-12-5/123.png", key);
-        ArgumentCaptor<InputStream> input = ArgumentCaptor.forClass(InputStream.class);
         ArgumentCaptor<ObjectMetadata> metadata = ArgumentCaptor.forClass(ObjectMetadata.class);
-        verify(oss).putObject(eq("image-test"), eq(key), input.capture(), metadata.capture());
-        assertArrayEquals(image, StreamUtils.copyToByteArray(input.getValue()));
+        verify(oss).putObject(eq("image-test"), eq(key), any(InputStream.class), metadata.capture());
         assertEquals("image/png", metadata.getValue().getContentType());
+        when(oss.getObjectMetadata("image-test", key)).thenReturn(metadata.getValue());
+        assertTrue(storage.hasOutput(part));
+        ObjectMetadata headers = new ObjectMetadata();
+        headers.setHeader("X-oss-meta-source", part.source());
+        headers.setHeader("X-oss-meta-sha256", part.getContentHash());
+        when(oss.getObjectMetadata("image-test", key)).thenReturn(headers);
+        assertTrue(storage.hasOutput(part));
+        part.setSourceNo(2);
+        assertThrows(RestClientException.class, () -> storage.hasOutput(part));
+        part.setSourceNo(1);
+        part.setContentHash("different");
+        assertThrows(RestClientException.class, () -> storage.hasOutput(part));
         assertEquals(image.length, metadata.getValue().getContentLength());
 
         task.setObjectKey(key);
@@ -111,16 +154,21 @@ class ImageTaskStorageTest {
         task.setCreateTime(LocalDateTime.of(2026, 12, 4, 15, 59));
         String downloadedUrl = "https://example.test/image.jpg";
         byte[] image = image("jpg");
-        when(qwen.download(downloadedUrl)).thenReturn(image);
+        download(qwen, downloadedUrl, image);
+        expectPut(oss, image);
 
-        storage.saveOutput(task, downloadedUrl, "2026-12-05 00:01:00");
-        String key = task.getObjectKey();
+        ImageTransfer part = new ImageTransfer();
+        part.setTaskId(task.getId());
+        part.setSourceNo(1);
+        part.setFileId(task.getId());
+        Path data = temp.resolve("output");
+        storage.downloadOutput(part, downloadedUrl, "2026-12-05 00:01:00", data);
+        storage.uploadOutput(part, data);
+        String key = part.getObjectKey();
 
         assertEquals("image/2026-12-5/123.jpg", key);
-        ArgumentCaptor<InputStream> input = ArgumentCaptor.forClass(InputStream.class);
         ArgumentCaptor<ObjectMetadata> metadata = ArgumentCaptor.forClass(ObjectMetadata.class);
-        verify(oss).putObject(eq("image-test"), eq(key), input.capture(), metadata.capture());
-        assertArrayEquals(image, StreamUtils.copyToByteArray(input.getValue()));
+        verify(oss).putObject(eq("image-test"), eq(key), any(InputStream.class), metadata.capture());
         assertEquals("image/jpeg", metadata.getValue().getContentType());
 
         task.setObjectKey(key);
@@ -139,14 +187,23 @@ class ImageTaskStorageTest {
         OSS oss = mock(OSS.class);
         QwenImageClient qwen = mock(QwenImageClient.class);
         ImageTaskStorage storage = new ImageTaskStorage(properties, qwen, oss);
-        ImageFile task = new ImageFile();
-        task.setId(123L);
-        task.setTaskId(123L);
-        task.setCreateTime(LocalDateTime.of(2026, 12, 4, 15, 59));
         String downloadedUrl = "https://example.test/image.bin";
-        when(qwen.download(downloadedUrl)).thenReturn(new byte[]{1, 2, 3});
+        download(qwen, downloadedUrl, new byte[]{1, 2, 3});
 
-        assertThrows(RestClientException.class, () -> storage.saveOutput(task, downloadedUrl, null));
+        assertThrows(RestClientException.class, () -> storage.downloadOutput(new ImageTransfer(), downloadedUrl, null, temp.resolve("invalid")));
+    }
+
+    @Test
+    void onlyTheTaskCoverMayKeepAnotherStorageId() {
+        ImageTransfer part = new ImageTransfer();
+        part.setTaskId(123L);
+        part.setFileId(456L);
+        part.setObjectKey("image/2026-12-8/456.png");
+        ImageFile first = part.output(7L, 1);
+        assertEquals(123L, first.getId());
+        assertTrue(ImageTaskStorage.validKey(first));
+        first.setId(999L);
+        assertFalse(ImageTaskStorage.validKey(first));
     }
 
     @Test
@@ -217,11 +274,67 @@ class ImageTaskStorageTest {
         task.setTaskId(123L);
         task.setObjectKey("image/2026-12-5/123.jpg");
 
-        storage.delete(task);
+        storage.delete(task.getObjectKey());
         verify(oss).deleteObject("image-test", task.getObjectKey());
 
         doThrow(new ClientException("network down")).when(oss).deleteObject(anyString(), anyString());
-        assertDoesNotThrow(() -> storage.delete(task));
+        assertThrows(ClientException.class, () -> storage.delete(task.getObjectKey()));
+    }
+
+    @Test
+    void inventoryFollowsPagesAndOnlyAcceptsApplicationKeys() {
+        ImageGenerationProperties properties = new ImageGenerationProperties();
+        properties.getOss().setBucket("test");
+        OSS oss = mock(OSS.class);
+        ImageTaskStorage storage = new ImageTaskStorage(properties, null, oss);
+        List<String> requests = new ArrayList<>();
+        when(oss.listObjectsV2(any(ListObjectsV2Request.class))).thenAnswer(call -> {
+            ListObjectsV2Request request = call.getArgument(0);
+            requests.add(request.getPrefix() + request.getContinuationToken());
+            ListObjectsV2Result page = new ListObjectsV2Result();
+            boolean first = requests.size() == 1;
+            OSSObjectSummary item = new OSSObjectSummary();
+            item.setKey(request.getPrefix() + (first ? "personal/other.png" : "2026-12-1/12.png"));
+            item.setETag("tag");
+            page.addObjectSummary(item);
+            page.setTruncated(first);
+            if (first) page.setNextContinuationToken("page2");
+            return page;
+        });
+        List<String> listed = new ArrayList<>();
+        storage.inventory((key, etag) -> listed.add(key));
+        assertEquals(List.of("image/null", "image/page2", "reference/null"), requests);
+        assertEquals(List.of("image/2026-12-1/12.png", "reference/2026-12-1/12.png"), listed);
+    }
+
+    @Test
+    void cleanupRejectsChangedObjectsAndConflictingUploadReceipts() {
+        ImageGenerationProperties properties = new ImageGenerationProperties();
+        properties.getOss().setBucket("test");
+        OSS oss = mock(OSS.class);
+        ImageTaskStorage storage = new ImageTaskStorage(properties, null, oss);
+        ImageCleanup item = new ImageCleanup();
+        item.setObjectKey("image/2026-12-1/12.png");
+        item.setCreatedAt(LocalDateTime.of(2026, 12, 2, 0, 0));
+        item.setEtag("tag");
+        ObjectMetadata meta = new ObjectMetadata();
+        meta.setLastModified(new Date(0));
+        meta.setHeader("ETag", "tag");
+        when(oss.getObjectMetadata("test", item.getObjectKey())).thenReturn(meta);
+        assertTrue(storage.matches(item));
+        item.setEtag("other");
+        assertFalse(storage.matches(item));
+        item.setEtag(null);
+        meta.setLastModified(new Date(Long.MAX_VALUE));
+        assertFalse(storage.matches(item));
+        item.setSource("12-1");
+        item.setContentHash("original");
+        assertFalse(storage.matches(item));
+        meta.addUserMetadata("source", item.getSource());
+        meta.addUserMetadata("sha256", "different");
+        assertFalse(storage.matches(item));
+        meta.addUserMetadata("sha256", item.getContentHash());
+        assertTrue(storage.matches(item));
     }
 
     @Test

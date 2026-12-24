@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.aicreationcredits.mapper.ImageTransferMapper">
+    <insert id="insert">
+        INSERT INTO tb_image_transfer (task_id, source_no, file_id)
+        VALUES (#{taskId}, #{sourceNo}, #{fileId})
+    </insert>
+
+    <select id="list" resultType="com.aicreationcredits.entity.ImageTransfer">
+        SELECT * FROM tb_image_transfer WHERE task_id = #{taskId} ORDER BY source_no
+    </select>
+
+    <update id="save">
+        UPDATE tb_image_transfer p JOIN tb_image_task t ON t.id = p.task_id
+        SET p.status = #{part.status}, p.object_key = #{part.objectKey}, p.content_hash = #{part.contentHash},
+            p.attempts = #{part.attempts}, p.next_retry_time = #{part.nextRetryTime},
+            p.failure_reason = #{part.failureReason}
+        WHERE p.task_id = #{part.taskId} AND p.source_no = #{part.sourceNo} AND p.status IN (0,1)
+          AND t.status = 5 AND t.work_version = #{version} AND t.lease_until > CURRENT_TIMESTAMP(3)
+          AND t.recovery_until > CURRENT_TIMESTAMP(3)
+    </update>
+
+    <update id="closePending">
+        UPDATE tb_image_transfer SET status = 3, next_retry_time = NULL
+        WHERE task_id = #{taskId} AND status IN (0,1)
+    </update>
+</mapper>

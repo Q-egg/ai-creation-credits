@@ -2,6 +2,7 @@ package com.aicreationcredits.service;
 
 import com.aicreationcredits.entity.ImageFile;
 import com.aicreationcredits.mapper.ImageFileMapper;
+import com.aicreationcredits.mapper.ImageTransferMapper;
 import com.aicreationcredits.config.ImageGenerationProperties;
 import com.aicreationcredits.config.MybatisConfig;
 import com.aicreationcredits.entity.ImageTask;
@@ -56,7 +57,8 @@ class ImageTaskSettlementTest {
                 + " imported TINYINT DEFAULT 0, title VARCHAR(80), root_task_id BIGINT, retry_source_task_id BIGINT, model_code VARCHAR(64), prompt VARCHAR(500),"
                 + " image_count INT DEFAULT 1, reference_points INT DEFAULT 0, cost_points INT, complexity_level INT, estimate_id VARCHAR(64), status INT, provider_model_name VARCHAR(128), provider_task_id VARCHAR(128),"
                 + " result_ref VARCHAR(1024), failure_reason VARCHAR(255), deleted TINYINT NOT NULL DEFAULT 0,"
-                + " finish_time TIMESTAMP, create_time TIMESTAMP, next_dispatch_time TIMESTAMP)");
+                + " submitted_at TIMESTAMP, work_version BIGINT DEFAULT 0, lease_until TIMESTAMP, recovery_until TIMESTAMP,"
+                + " poll_failures INT DEFAULT 0, finish_time TIMESTAMP, create_time TIMESTAMP, next_dispatch_time TIMESTAMP)");
         jdbc.update("INSERT INTO tb_credit_account VALUES (7, 7, 3)");
         jdbc.update("INSERT INTO tb_image_task (id, user_id, cost_points, status, create_time)"
                 + " VALUES (123, 7, 3, 0, CURRENT_TIMESTAMP)");
@@ -70,6 +72,7 @@ class ImageTaskSettlementTest {
         }
         when(files.insert(any(ImageFile.class))).thenReturn(1);
         task.setId(123L);
+        task.setStatus(TASK_QUEUED);
         task.setUserId(7L);
         task.setCostPoints(3);
     }
@@ -78,12 +81,17 @@ class ImageTaskSettlementTest {
     void dispatchesOncePerIntervalAndSettlesACreditDeductionOnce() {
         try (SqlSession session = new SqlSessionFactoryBuilder().build(configuration).openSession(true)) {
             ImageTaskMapper mapper = session.getMapper(ImageTaskMapper.class);
-            assertEquals(123L, mapper.findDispatchableTasks(300).get(0));
-            assertEquals(1, mapper.reserveDispatch(123, 10, 300));
-            assertEquals(0, mapper.reserveDispatch(123, 10, 300));
-            assertEquals(1, mapper.startTask(123, 300));
-            assertEquals(0, mapper.startTask(123, 300));
-            assertEquals(1, mapper.saveProviderTask(123, "provider-id", 10));
+            assertEquals(123L, mapper.findDispatchableTasks(300, null).get(0).getId());
+            assertTrue(mapper.backlogFull(1));
+            assertFalse(mapper.backlogFull(2));
+            assertEquals(1, mapper.reserveDispatch(123, 10, 300, 0));
+            assertEquals(0, mapper.reserveDispatch(123, 10, 300, 0));
+            assertEquals(1, mapper.acquireWork(task, 90, 300));
+            assertEquals(0, mapper.acquireWork(task, 90, 300));
+            task.setWorkVersion(1);
+            assertEquals(1, mapper.markSubmitting(task, 300));
+            assertEquals(0, mapper.markSubmitting(task, 300));
+            assertEquals(1, mapper.saveProviderTask(task, "provider-id", 10));
         }
         settle(TASK_SUCCEEDED);
         settle(TASK_SUCCEEDED);
@@ -98,15 +106,15 @@ class ImageTaskSettlementTest {
         assertBalanceAndLedger(10, 4);
         try (SqlSession session = new SqlSessionFactoryBuilder().build(configuration).openSession(true)) {
             ImageTaskMapper mapper = session.getMapper(ImageTaskMapper.class);
-            assertEquals(0, mapper.startTask(123, 300));
+            assertEquals(0, mapper.acquireWork(task, 90, 300));
             assertFalse(mapper.hasPendingTask(7));
-            assertTrue(mapper.findDispatchableTasks(300).isEmpty());
+            assertTrue(mapper.findDispatchableTasks(300, null).isEmpty());
         }
     }
 
     @Test
     void cannotCancelAfterWorkerHasTakenOwnership() {
-        jdbc.update("UPDATE tb_image_task SET status = 1");
+        jdbc.update("UPDATE tb_image_task SET status = 1, provider_task_id='cloud', lease_until=TIMESTAMPADD(SECOND,90,CURRENT_TIMESTAMP)");
         settle(TASK_CANCELLED);
         assertEquals(3, jdbc.queryForObject("SELECT frozen_points FROM tb_credit_account", Integer.class));
         settle(TASK_SUCCEEDED);
@@ -141,24 +149,42 @@ class ImageTaskSettlementTest {
 
     @Test
     void claimIsExclusiveAndRejectsExpiredTasks() {
-        jdbc.update("UPDATE tb_image_task SET status = 1");
+        jdbc.update("UPDATE tb_image_task SET status = 1, provider_task_id='cloud', lease_until=TIMESTAMPADD(SECOND,90,CURRENT_TIMESTAMP)");
         try (SqlSession session = new SqlSessionFactoryBuilder().build(configuration).openSession(true)) {
             ImageTaskMapper mapper = session.getMapper(ImageTaskMapper.class);
-            assertEquals(1, mapper.claimSettlement(123, 300, 120));
-            assertEquals(0, mapper.claimSettlement(123, 300, 120));
+            assertEquals(1, mapper.startTransfer(task, 300, 120));
+            assertEquals(0, mapper.startTransfer(task, 300, 120));
         }
         jdbc.update("UPDATE tb_image_task SET status = 1, next_dispatch_time = NULL,"
                 + " create_time = TIMESTAMPADD(SECOND, -600, CURRENT_TIMESTAMP)");
         try (SqlSession session = new SqlSessionFactoryBuilder().build(configuration).openSession(true)) {
-            assertEquals(0, session.getMapper(ImageTaskMapper.class).claimSettlement(123, 300, 120));
+            assertEquals(0, session.getMapper(ImageTaskMapper.class).startTransfer(task, 300, 120));
+        }
+    }
+
+    @Test
+    void leaseTakeoverRejectsStaleReleaseAndStaleSettlement() {
+        try (SqlSession session = new SqlSessionFactoryBuilder().build(configuration).openSession(true)) {
+            ImageTaskMapper mapper = session.getMapper(ImageTaskMapper.class);
+            assertEquals(1, mapper.acquireWork(task, 90, 300));
+            task.setWorkVersion(1);
+            task.setStatus(TASK_RUNNING);
+            assertEquals(0, mapper.acquireWork(task, 90, 300));
+            jdbc.update("UPDATE tb_image_task SET lease_until=TIMESTAMPADD(SECOND,-1,CURRENT_TIMESTAMP)");
+            assertEquals(1, mapper.acquireWork(task, 90, 300));
+            assertEquals(0, mapper.reschedule(task, 1, 0));
+            assertEquals(0, mapper.markSubmitting(task, 300));
+            assertEquals(0, mapper.finishTask(task, TASK_FAILED, 300, null, "stale"));
+            task.setWorkVersion(2);
+            assertEquals(1, mapper.markSubmitting(task, 300));
         }
     }
 
     @Test
     void allowsClaimedTaskToFinishAfterTimeout() {
-        jdbc.update("UPDATE tb_image_task SET status = 1");
+        jdbc.update("UPDATE tb_image_task SET status = 1, provider_task_id='cloud', lease_until=TIMESTAMPADD(SECOND,90,CURRENT_TIMESTAMP)");
         try (SqlSession session = new SqlSessionFactoryBuilder().build(configuration).openSession(true)) {
-            assertEquals(1, session.getMapper(ImageTaskMapper.class).claimSettlement(123, 300, 120));
+            assertEquals(1, session.getMapper(ImageTaskMapper.class).startTransfer(task, 300, 120));
         }
         jdbc.update("UPDATE tb_image_task SET create_time = TIMESTAMPADD(SECOND, -600, CURRENT_TIMESTAMP)");
 
@@ -170,11 +196,11 @@ class ImageTaskSettlementTest {
     }
 
     @Test
-    void doesNotExpireAnActiveClaimUntilItsLeaseEnds() {
-        jdbc.update("UPDATE tb_image_task SET status = 1,"
+    void recoveryDeadlineIsIndependentOfGenerationTimeout() {
+        jdbc.update("UPDATE tb_image_task SET status = 1, provider_task_id='cloud', lease_until=TIMESTAMPADD(SECOND,90,CURRENT_TIMESTAMP),"
                 + " create_time = TIMESTAMPADD(SECOND, -299, CURRENT_TIMESTAMP)");
         try (SqlSession session = new SqlSessionFactoryBuilder().build(configuration).openSession(true)) {
-            assertEquals(1, session.getMapper(ImageTaskMapper.class).claimSettlement(123, 300, 120));
+            assertEquals(1, session.getMapper(ImageTaskMapper.class).startTransfer(task, 300, 120));
         }
         jdbc.update("UPDATE tb_image_task SET create_time = TIMESTAMPADD(SECOND, -600, CURRENT_TIMESTAMP)");
 
@@ -186,7 +212,7 @@ class ImageTaskSettlementTest {
         assertEquals(3, jdbc.queryForObject("SELECT frozen_points FROM tb_credit_account", Integer.class));
         assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM tb_credit_ledger", Integer.class));
 
-        jdbc.update("UPDATE tb_image_task SET next_dispatch_time = TIMESTAMPADD(SECOND, -1, CURRENT_TIMESTAMP)");
+        jdbc.update("UPDATE tb_image_task SET recovery_until = TIMESTAMPADD(SECOND, -1, CURRENT_TIMESTAMP)");
         try (SqlSession session = new SqlSessionFactoryBuilder().build(configuration).openSession(true)) {
             assertEquals(1, session.getMapper(ImageTaskMapper.class).findExpiredTasks(300).size());
         }
@@ -292,7 +318,9 @@ class ImageTaskSettlementTest {
             ImageTaskMapper mapper = session.getMapper(ImageTaskMapper.class);
             List<ImageFile> images = new java.util.ArrayList<>();
             if (status == TASK_SUCCEEDED || status == TASK_PARTIAL) {
-                mapper.claimSettlement(task.getId(), 300, 120);
+                jdbc.update("UPDATE tb_image_task SET status=5,"
+                        + "lease_until=TIMESTAMPADD(SECOND,90,CURRENT_TIMESTAMP), recovery_until=TIMESTAMPADD(SECOND,120,CURRENT_TIMESTAMP)"
+                        + " WHERE status=1");
                 int saved = status == TASK_PARTIAL ? 3 : 1;
                 for (int i = 0; i < saved; i++) {
                     ImageFile file = new ImageFile();
@@ -305,7 +333,7 @@ class ImageTaskSettlementTest {
                 }
             }
             new ImageTaskSettlement(mapper, new ImageGenerationProperties(), files, credits,
-                    mock(ApplicationEventPublisher.class)).finish(task, status, images, null);
+                    mock(ApplicationEventPublisher.class), mock(ImageTransferMapper.class), null).finish(task, status, images, null);
             session.commit();
         }
     }

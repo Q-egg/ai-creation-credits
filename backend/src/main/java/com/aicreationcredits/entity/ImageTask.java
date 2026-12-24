@@ -34,6 +34,11 @@ public class ImageTask {
     private Integer status;
     private String providerModelName;
     private String providerTaskId;
+    private LocalDateTime nextDispatchTime;
+    private LocalDateTime submittedAt;
+    private LocalDateTime recoveryUntil;
+    private long workVersion;
+    private int pollFailures;
     private String resultRef;
     private String failureReason;
     private boolean deleted;

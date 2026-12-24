@@ -20,6 +20,7 @@ import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
@@ -58,8 +59,10 @@ public class AssetController {
     }
 
     @GetMapping("/{assetId}/image")
-    public ResponseEntity<Resource> readImage(@PathVariable long assetId) {
-        return ImageResponse.preview(imageFileService.loadImage(assetId, ImageFileService.Scope.ASSET));
+    public ResponseEntity<Resource> readImage(@PathVariable long assetId,
+                                              @RequestParam(defaultValue = "false") boolean thumb) {
+        return ImageResponse.preview(imageFileService.loadImage(assetId,
+                thumb ? ImageFileService.Scope.THUMBNAIL : ImageFileService.Scope.ASSET));
     }
 
     @GetMapping("/{assetId}/download")

@@ -74,6 +74,7 @@ class UserAccountTest {
         db.execute("CREATE TABLE IF NOT EXISTS tb_user (id BIGINT PRIMARY KEY, public_no INT UNIQUE, phone VARCHAR(11), "
                 + "password VARCHAR(128), nick_name VARCHAR(32), icon VARCHAR(255), "
                 + "create_time TIMESTAMP, update_time TIMESTAMP, session_version BIGINT DEFAULT 0, banned TINYINT DEFAULT 0)");
+        db.execute("CREATE TABLE IF NOT EXISTS tb_post (author_id BIGINT, search_version BIGINT, deleted INT)");
         db.execute("CREATE TABLE IF NOT EXISTS tb_follow (user_id BIGINT, author_id BIGINT, PRIMARY KEY (user_id, author_id))");
         db.execute("CREATE TABLE IF NOT EXISTS tb_user_info (user_id BIGINT PRIMARY KEY, city VARCHAR(64), "
                 + "introduce VARCHAR(128), cover VARCHAR(128), gender BOOLEAN DEFAULT FALSE, birthday DATE, fans INT, followee INT, "
@@ -186,7 +187,10 @@ class UserAccountTest {
         assertNull(db.queryForObject("SELECT gender FROM tb_user_info WHERE user_id=1", Boolean.class));
         edit("{\"city\":\"金陵\",\"gender\":false,\"birthday\":\"2000-02-29\",\"icon\":\"/imgs/spring/alpine-dawn.webp\"}")
                 .andExpect(jsonPath("$.success").value(true));
+        db.update("INSERT INTO tb_post VALUES (1, 1, 0), (2, 1, 0)");
         edit("{\"nickName\":\"新昵称\"}").andExpect(jsonPath("$.success").value(true));
+        assertEquals(2L, db.queryForObject("SELECT search_version FROM tb_post WHERE author_id=1", Long.class));
+        assertEquals(1L, db.queryForObject("SELECT search_version FROM tb_post WHERE author_id=2", Long.class));
         mvc.perform(get("/user/me").header("authorization", LEGACY))
                 .andExpect(jsonPath("$.data.nickName").value("新昵称"))
                 .andExpect(jsonPath("$.data.icon").value("/imgs/spring/alpine-dawn.webp"));

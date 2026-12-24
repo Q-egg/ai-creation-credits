@@ -15,9 +15,21 @@ public interface FeedMapper {
         private int newRank;
         private int personalRank;
         private int affinity;
+        private String category;
+        private double heat;
     }
 
-    List<Candidate> candidates(@Param("viewer") long viewer, @Param("query") FeedQuery query, @Param("n") int n);
+    @Data
+    class Interest {
+        private long userId;
+        private String category;
+        private int weight;
+    }
+
+    List<Candidate> heat();
+    List<Interest> interests();
+    List<Candidate> visible(@Param("viewer") long viewer, @Param("query") FeedQuery query);
+    List<Candidate> candidates(@Param("viewer") long viewer, @Param("query") FeedQuery query);
     List<PostVO> feed(@Param("viewer") long viewer, @Param("query") FeedQuery query,
                       @Param("ids") List<Long> ids, @Param("pinLimit") int pinLimit, @Param("offset") int offset);
     List<String> recent(@Param("viewer") long viewer);

@@ -127,7 +127,7 @@
     </select>
 
     <select id="submittedImage" resultType="com.aicreationcredits.entity.ImageFile">
-        SELECT f.id, f.object_key, f.user_id, f.task_id, f.create_time
+        SELECT f.id, f.object_key, f.output_no, f.storage_id, f.user_id, f.task_id, f.create_time
         FROM tb_credit_activity_participation p
         JOIN tb_image_file f ON f.id=p.submitted_image_id AND f.user_id=p.user_id AND f.task_id=p.submitted_task_id
         WHERE p.activity_id=#{activityId} AND p.user_id=#{userId} AND p.submission_version=#{version} AND f.purged=0

@@ -25,6 +25,9 @@ public interface UserMapper extends BaseMapper<User> {
     @Update("UPDATE tb_user SET public_no = #{number} WHERE id = #{id} AND public_no IS NULL")
     void assignNumber(@Param("id") long id, @Param("number") int number);
 
+    @Update("UPDATE tb_post SET search_version=search_version+1 WHERE author_id=#{userId} AND deleted=0")
+    void refreshAuthorPosts(@Param("userId") long userId);
+
     @Select("SELECT id FROM tb_user WHERE id = #{userId} FOR UPDATE")
     Long lockById(@Param("userId") Long userId);
 

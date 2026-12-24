@@ -3,6 +3,7 @@ package com.aicreationcredits.client;
 import com.aicreationcredits.config.ImageGenerationProperties;
 import com.aicreationcredits.config.PromptRewriteProperties;
 import com.aicreationcredits.service.PromptOptimizer;
+import com.aicreationcredits.service.ModelCalls;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.Test;
@@ -98,7 +99,11 @@ class ProviderRequestFactoryTest {
             options.setBaseUrl("http://127.0.0.1:" + server.getAddress().getPort());
             options.setApiKey("test-only");
             var client = new PromptRewriteClient(options, new ObjectMapper(), factory);
-            assertNull(new PromptOptimizer(options, client).optimize(123L, "湖面"));
+            ModelCalls calls = org.mockito.Mockito.mock(ModelCalls.class);
+            org.mockito.Mockito.when(calls.text(org.mockito.Mockito.eq("rewrite"), org.mockito.Mockito.eq(7L),
+                    org.mockito.Mockito.eq(123L), org.mockito.Mockito.any()))
+                    .thenAnswer(call -> call.getArgument(3, java.util.function.Supplier.class).get());
+            assertNull(new PromptOptimizer(options, client, calls).optimize(7L, 123L, "湖面"));
             assertEquals(1, attempts.get());
         } finally {
             server.stop(0);

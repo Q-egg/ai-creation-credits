@@ -3,7 +3,9 @@ import com.aicreationcredits.client.ImageTaskStorage;
 import com.aicreationcredits.client.ProviderRequestFactory;
 import com.aicreationcredits.client.QwenImageClient;
 import com.aicreationcredits.config.ImageGenerationProperties;
+import com.aicreationcredits.entity.ImageCleanup;
 import com.aicreationcredits.entity.ImageFile;
+import com.aicreationcredits.entity.ImageTransfer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.boot.SpringApplication;
@@ -16,7 +18,9 @@ import org.springframework.web.bind.annotation.RestController;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.time.LocalDate;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
@@ -51,6 +55,15 @@ public class V2IT {
             }
 
             @Override
+            public void download(String url, OutputStream output) {
+                try (InputStream stream = new ClassPathResource(url).getInputStream()) {
+                    stream.transferTo(output);
+                } catch (IOException e) {
+                    throw new IllegalStateException(e);
+                }
+            }
+
+            @Override
             public JsonNode query(String id) {
                 if (id.contains(".F.")) return json.createObjectNode().put("task_status", "FAILED");
                 var result = json.createObjectNode().put("task_status", "SUCCEEDED");
@@ -71,19 +84,25 @@ public class V2IT {
             private final Map<String, StoredImage> images = new ConcurrentHashMap<>();
 
             @Override
-            public void saveOutput(ImageFile file, String url, String completed) {
-                try (InputStream stream = new ClassPathResource(url).getInputStream()) {
-                    save(file, stream.readAllBytes(), "webp", LocalDate.now());
-                } catch (IOException e) {
-                    throw new IllegalStateException(e);
-                }
+            public void uploadOutput(ImageTransfer part, Path image) throws IOException {
+                byte[] bytes = Files.readAllBytes(image);
+                images.putIfAbsent(part.getObjectKey(), new StoredImage(new ByteArrayResource(bytes), bytes.length, "image/webp"));
             }
 
             @Override
-            public void save(ImageFile file, byte[] bytes, String ext, LocalDate day) {
-                String key = (file.getTaskId() == null ? "reference" : "image") + "/" + day + "/" + file.getId() + "." + ext;
-                file.setObjectKey(key);
-                images.put(key, new StoredImage(new ByteArrayResource(bytes), bytes.length, "image/" + ext));
+            public boolean hasOutput(ImageTransfer part) {
+                return images.containsKey(part.getObjectKey());
+            }
+
+            @Override
+            public void saveReference(ImageFile file, InputStream input, long length, String ext, String source) {
+                byte[] bytes;
+                try {
+                    bytes = input.readAllBytes();
+                } catch (IOException e) {
+                    throw new IllegalStateException(e);
+                }
+                images.put(file.getObjectKey(), new StoredImage(new ByteArrayResource(bytes), bytes.length, "image/" + ext));
             }
 
             @Override
@@ -98,9 +117,13 @@ public class V2IT {
             }
 
             @Override
-            public boolean delete(ImageFile file) {
-                images.remove(file.getObjectKey());
-                return true;
+            public boolean matches(ImageCleanup item) {
+                return images.containsKey(item.getObjectKey());
+            }
+
+            @Override
+            public void delete(String key) {
+                images.remove(key);
             }
         };
     }

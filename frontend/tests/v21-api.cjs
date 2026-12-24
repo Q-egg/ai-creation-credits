@@ -101,7 +101,14 @@ async function run() {
   await a('/posts/' + discovery[0].id + '/reactions?kind=DISMISS&active=true', 'PUT');
   assert.ok(!(await a('/public/feed')).some((p) => p.id === discovery[0].id));
   await a('/posts/' + discovery[0].id + '/reactions?kind=DISMISS&active=false', 'PUT');
-  console.log('通过 · 访客、公开资料、会员限额、精确查号、搜索历史、发现混排和不感兴趣');
+  const snapshot = '/public/feed?snapshot=discover-test&size=10';
+  const firstPage = await a(snapshot);
+  const opened = firstPage.find((p) => p.authorId !== owner);
+  await a('/public/posts/' + opened.id);
+  const secondPage = await a(snapshot + '&current=2&after=' + firstPage.at(-1).id);
+  assert.equal(new Set([...firstPage, ...secondPage].map((p) => p.id)).size, 20);
+  assert.ok(!(await a('/public/feed')).some((p) => p.id === opened.id));
+  console.log('通过 · 访客、公开资料、会员限额、精确查号、搜索历史、混排、快照分页和已浏览过滤');
 
   await a(follow(owner), 'PUT', null, /请选择/);
   await a(follow(peer, false), 'PUT');
@@ -221,6 +228,7 @@ async function run() {
   await third(page);
   assert.equal((await b.raw(image)).status, 404);
   assert.equal((await guest.raw(image)).status, 404);
+  assert.equal((await guest.raw(image + '?thumb=true')).status, 404);
   await a(post, 'PUT', { ...form, visibility: 'FRIENDS' });
   await b(page);
   const search = '/public/feed?keyword=' + encodeURIComponent(form.title);

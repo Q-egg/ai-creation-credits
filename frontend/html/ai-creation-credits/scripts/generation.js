@@ -63,13 +63,21 @@ async function waitForResult(id, update) {
   try {
     return await taskEvents(id, update);
   } catch {
-    let retries = 0;
+    let retries = 0, reconnected = false;
     while (true) {
       try {
         const task = await api('/image-tasks/' + id);
         if (task.status >= 2) return task;
         update(task);
         retries = 0;
+        if (!reconnected) {
+          reconnected = true;
+          try {
+            return await taskEvents(id, update);
+          } catch {
+            // 重连仍中断则继续轮询同一任务。
+          }
+        }
       } catch (error) {
         if (++retries > 4) throw error;
       }
@@ -133,6 +141,8 @@ async function watch(id) {
   try {
     const result = await waitForResult(id, (update) => {
       const stage = update.stage || (update.status === 0 ? 'queued' : 'generating');
+      if (update.version != null && update.version <= (state.version ?? -1)) return;
+      state.version = update.version;
       if (state.stage === stage && state.processed === update.processed) return;
       Object.assign(state, { stage, status: update.status, processed: update.processed });
       signal('progress', state);

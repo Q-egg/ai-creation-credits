@@ -4,7 +4,10 @@ import com.aicreationcredits.client.ImageTaskStorage;
 import com.aicreationcredits.config.ImageGenerationProperties;
 import com.aicreationcredits.entity.ImageFile;
 import com.aicreationcredits.entity.ImageTask;
+import com.aicreationcredits.entity.ImageTransfer;
+import com.aicreationcredits.mapper.ImageCleanupMapper;
 import com.aicreationcredits.mapper.ImageFileMapper;
+import com.aicreationcredits.mapper.ImageTransferMapper;
 import com.aicreationcredits.mapper.ImageTaskMapper;
 import com.aicreationcredits.vo.ImageTaskProgressVO;
 import com.aicreationcredits.vo.ImageTaskVO;
@@ -13,6 +16,7 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -27,6 +31,41 @@ public class ImageTaskSettlement {
     private final ImageFileMapper files;
     private final ICreditsClaimService credits;
     private final ApplicationEventPublisher events;
+    private final ImageTransferMapper transfers;
+    private final ImageCleanupMapper cleanup;
+
+    @Transactional
+    public void expire(ImageTask task) {
+        if (task.getStatus() != TASK_SETTLING) {
+            finish(task, TASK_TIMED_OUT, List.of(), "生图超时，冻结点数已退回");
+            return;
+        }
+        // 固定账户、任务、单图的加锁顺序。先撤销旧租约，才能读取最终交付集合。
+        mapper.lockAvailablePoints(task.getUserId());
+        if (mapper.fenceExpiredTransfer(task) == 0) return;
+        task.setWorkVersion(task.getWorkVersion() + 1);
+        transfers.closePending(task.getId());
+        complete(task, transfers.list(task.getId()));
+    }
+
+    @Transactional
+    public void complete(ImageTask task, List<ImageTransfer> parts) {
+        List<ImageFile> outputs = new ArrayList<>();
+        for (ImageTransfer part : parts) {
+            if (part.getStatus() == ImageTransfer.SAVED) {
+                outputs.add(part.output(task.getUserId(), outputs.size() + 1));
+            } else if (part.getStatus() == ImageTransfer.EXPIRED && part.getObjectKey() != null) {
+                cleanup.enqueue(properties.getOss().getBucket(), part.getObjectKey(), part.source(), part.getContentHash(), null);
+            }
+        }
+        int missing = task.getImageCount() - outputs.size();
+        if (outputs.isEmpty()) {
+            finish(task, TASK_TIMED_OUT, outputs, "图片转存超时，冻结点数已退回");
+        } else {
+            finish(task, missing == 0 ? TASK_SUCCEEDED : TASK_PARTIAL, outputs,
+                    missing == 0 ? null : "有 " + missing + " 张未生成");
+        }
+    }
 
     @Transactional
     public boolean finish(ImageTask task, int status, List<ImageFile> outputs, String failureReason) {
@@ -38,7 +77,7 @@ public class ImageTaskSettlement {
         }
         String first = count == 0 ? null : outputs.get(0).getObjectKey();
         mapper.lockAvailablePoints(task.getUserId());
-        if (mapper.finishTask(task.getId(), status, properties.getTimeoutSeconds(), first, failureReason) == 0) {
+        if (mapper.finishTask(task, status, properties.getTimeoutSeconds(), first, failureReason) == 0) {
             return false;
         }
         for (int i = 0; i < count; i++) {
@@ -62,11 +101,13 @@ public class ImageTaskSettlement {
             credits.grantPoints(task.getUserId(), task.getId(), FIRST_IMAGE_POINTS, LEDGER_FIRST_IMAGE);
         }
         events.publishEvent(new ImageTaskProgressVO(task.getUserId(), task.getId().toString(), status,
-                "settled", requested, count, outputs.stream().map(ImageTaskVO.Image::new).collect(Collectors.toList())));
+                "settled", requested, count, outputs.stream().map(ImageTaskVO.Image::new).collect(Collectors.toList()),
+                ImageTaskProgressVO.version(task.getWorkVersion(), status, count)));
         return true;
     }
 
-    private void settle(ImageTask task, int type, int points) {
+    // 正常结算与缺失解冻补偿都在持有账户锁的事务中执行。
+    void settle(ImageTask task, int type, int points) {
         if (points == 0) {
             return;
         }
