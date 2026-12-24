@@ -10,22 +10,16 @@
 </p>
 
 <p align="center">
-  <a href="#演示视频"><strong>▶ 演示视频</strong></a> ·
+  <a href="https://raw.githubusercontent.com/Q-egg/ai-creation-credits/main/docs/images/demo-preview.webp"><strong>▶ 观看演示 · 28 秒</strong></a> ·
+  <a href="https://raw.githubusercontent.com/Q-egg/ai-creation-credits/main/docs/zaoxiang-demo.mp4">下载 MP4</a> ·
+  <a href="docs/images/creation-flow.webp">创作流程图</a>
+</p>
+
+<p align="center">
+  <a href="#项目亮点">项目亮点</a> ·
   <a href="#技术难点">技术难点</a> ·
   <a href="#实测结果">实测结果</a> ·
   <a href="#本地体验">本地体验</a>
-</p>
-
-## 演示视频
-
-从「霓虹映亮雨夜，撑着黑伞的人走过街口」开始，生成两张图，选一张发布到个人主页。录屏来自本地演示环境，使用内置样图。
-
-[![造相演示视频动态预览，从输入提示词到发布作品](docs/images/demo-preview.webp)](docs/zaoxiang-demo.mp4)
-
-<p align="center">
-  <a href="docs/zaoxiang-demo.mp4"><strong>▶ 完整视频 · 28 秒</strong></a> ·
-  <a href="https://github.com/Q-egg/ai-creation-credits/raw/refs/heads/main/docs/zaoxiang-demo.mp4">下载 MP4</a> ·
-  <a href="docs/images/creation-flow.webp">创作流程图</a>
 </p>
 
 ## 项目亮点
